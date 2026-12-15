@@ -1,0 +1,27 @@
+test_authentication (__main__.ServerTests.test_authentication) ... ok
+test_clock_and_large_operation_ids (__main__.ServerTests.test_clock_and_large_operation_ids) ... ok
+test_close (__main__.ServerTests.test_close) ... ok
+test_close_rejects_time_before_saved_capture (__main__.ServerTests.test_close_rejects_time_before_saved_capture) ... ok
+test_closed_receiver_does_not_prevent_other_delivery (__main__.ServerTests.test_closed_receiver_does_not_prevent_other_delivery) ... ok
+test_connection_churn_releases_slots (__main__.ServerTests.test_connection_churn_releases_slots) ... ok
+test_create_group_replay_keeps_original_result (__main__.ServerTests.test_create_group_replay_keeps_original_result) ... ok
+test_create_join_save_broadcast (__main__.ServerTests.test_create_join_save_broadcast) ... ok
+test_empty_snapshot_replaces_map_and_group_switch (__main__.ServerTests.test_empty_snapshot_replaces_map_and_group_switch) ... ok
+test_invite_hmac_and_revoke (__main__.ServerTests.test_invite_hmac_and_revoke) ... ok
+test_join_replay_after_revocation_and_leave (__main__.ServerTests.test_join_replay_after_revocation_and_leave) ... ok
+test_leave_and_replay (__main__.ServerTests.test_leave_and_replay) ... ok
+test_lost_ack_does_not_duplicate_committed_point (__main__.ServerTests.test_lost_ack_does_not_duplicate_committed_point) ... ok
+test_pagination (__main__.ServerTests.test_pagination) ... ok
+test_parallel_clients_receive_every_ack (__main__.ServerTests.test_parallel_clients_receive_every_ack) ... ok
+test_permissions (__main__.ServerTests.test_permissions) ... ok
+test_repeat_and_conflict (__main__.ServerTests.test_repeat_and_conflict) ... ok
+test_request_immediately_after_snapshot (__main__.ServerTests.test_request_immediately_after_snapshot) ... ok
+test_restart (__main__.ServerTests.test_restart) ... ok
+test_startup_rejects_invalid_identity_registry (__main__.ServerTests.test_startup_rejects_invalid_identity_registry) ... ok
+test_update_and_members (__main__.ServerTests.test_update_and_members) ... ok
+test_validation (__main__.ServerTests.test_validation) ... ok
+
+----------------------------------------------------------------------
+Ran 22 tests in 166.675s
+
+OK

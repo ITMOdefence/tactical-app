@@ -1,0 +1,20 @@
+{
+  "Gon-On": {
+    "repository": "https://github.com/ITMOdefence/Gon-On",
+    "branch": "feature/tactical-backend",
+    "commit": "23184ed20881686eba38bd2f945628c2c59bb4a9"
+  },
+  "GVM": {
+    "repository": "https://github.com/ITMOdefence/GVM",
+    "branch": "feature/tactical-backend",
+    "commit": "9d1cf900ffc22c6d4130787d65f9ce34e64d9aba"
+  },
+  "DeathBoobs": {
+    "repository": "https://github.com/ITMOdefence/DeathBoobs",
+    "commit": "8340dfc59f484d1fe02b893cb98cda368451718f"
+  },
+  "PUNos": {
+    "repository": "https://github.com/ITMOdefence/PUNos",
+    "commit": "00b594e1e44fc56bf24da0a01cddf101d34255c8"
+  }
+}
