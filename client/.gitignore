@@ -2,3 +2,4 @@
 /runtime/
 client.conf
 client.state
+client.snapshot
