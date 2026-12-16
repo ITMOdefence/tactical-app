@@ -1,0 +1,6 @@
+address	127.0.0.1
+port	5000
+stable_id	client-a
+credential	REPLACE_WITH_PROVISIONED_SECRET
+display_name	Alice
+map	1	1	1	0	0	0	0	-1000000	-1000000	1000000	1000000	1000000	0

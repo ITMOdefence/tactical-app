@@ -1,0 +1,6 @@
+/build/
+/runtime/
+client.conf
+client.state
+client.map
+client.snapshot
