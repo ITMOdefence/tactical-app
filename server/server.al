@@ -1,4 +1,4 @@
-// GM1 backend. All application decisions live here, executed by GVM.
+// GM2 backend. All application decisions live here, executed by GVM.
 // Transport, clock, hashing and durable transactions use platform primitives.
 class AppState {
     var nextTicket: Int = 0;
@@ -120,18 +120,18 @@ fun response(state: AppState, key: String, rid: String, command: String, body: S
     // The peer may send its next request as soon as the terminal reply reaches it.
     // Clear admission before the yielding send; the global dispatcher still serializes execution.
     if (!streaming || phase == "END" || phase == "ABORT") { change(state, key, 6, "0"); }
-    return send(key, "GM1\tRES\t" + rid + "\t" + command + "\tOK\n" + body);
+    return send(key, "GM2\tRES\t" + rid + "\t" + command + "\tOK\n" + body);
 }
 fun failure(state: AppState, key: String, rid: String, command: String, code: String, outcome: String) {
     change(state, key, 6, "0");
-    send(key, "GM1\tRES\t" + rid + "\t" + command + "\tERR\n" + code + "\t" + outcome + "\tRequest rejected");
+    send(key, "GM2\tRES\t" + rid + "\t" + command + "\tERR\n" + code + "\t" + outcome + "\tRequest rejected");
 }
 fun broadcast(state: AppState, group: String, event: String, body: String) {
     val entries = state.connections; var i = 0; val n = count(entries, "\n");
     while (i < n) {
         val entry = row(entries, i);
         if (field(entry, 4) == group && field(entry, 5) == "1") {
-            send(field(entry, 0), "GM1\tEVT\t0\t" + event + "\n" + body);
+            send(field(entry, 0), "GM2\tEVT\t0\t" + event + "\n" + body);
         }
         i = i + 1;
     }
@@ -149,7 +149,7 @@ fun callMutation(command: String, record: String): TextResult {
     if (command == "CREATE_GROUP") { return dbCreateGroup(record); }
     if (command == "CREATE_INVITE") { return dbCreateInvitation(record); }
     if (command == "JOIN_GROUP") { return dbJoinGroupByInvitation(record); }
-    if (command == "ADD_DETECTION") { return dbSaveGroupDetection(record); }
+    if (command == "ADD_DETECTION") { return dbSaveGroupDetectionGeo(record); }
     if (command == "UPDATE_GROUP") { return dbUpdateGroup(record); }
     if (command == "REVOKE_INVITE") { return dbRevokeInvitation(record); }
     if (command == "LEAVE_GROUP") { return dbLeaveGroup(record); }
@@ -247,7 +247,7 @@ fun snapshot(state: AppState, key: String, rid: String, command: String, group: 
     change(state, key, 4, group); change(state, key, 5, "0");
     var cursor = ""; var first = true; var version = ""; var complete = false;
     while (!complete) {
-        val page = dbReadMapSnapshot(group, cursor);
+        val page = dbReadMapSnapshotGeo(group, cursor);
         if (!page.ok) { response(state, key, rid, command, "ABORT\t" + rid + "\t" + group + "\tstorage_error"); return; }
         val header = row(page.value, 0); val status = field(header, 1);
         if (status == "4") { response(state, key, rid, command, "ABORT\t" + rid + "\t" + group + "\tversion_conflict"); return; }
@@ -300,16 +300,18 @@ fun members(state: AppState, key: String, rid: String, group: String, participan
 fun pointCount(group: String): Int {
     var cursor = ""; var total = 0; var complete = false;
     while (!complete) {
-        val page = dbListGroupPoints(group, cursor);
+        val page = dbReadMapSnapshotGeo(group, cursor);
         if (!page.ok) { return -1; }
         var i = 1; val n = count(page.value, "\n");
         while (i < n) { if (row(page.value, i) != "") { total = total + 1; } i = i + 1; }
-        cursor = row(page.value, 0); complete = cursor == "";
+        val header = row(page.value, 0);
+        if (field(header, 1) == "4") { return -1; }
+        cursor = field(header, 0); complete = cursor == "";
     }
     return total;
 }
 fun mutationCommand(command: String): Bool {
-    return command == "CREATE_GROUP" || command == "CREATE_INVITE" || command == "JOIN_GROUP" || command == "ADD_DETECTION" || command == "UPDATE_GROUP" || command == "REVOKE_INVITE" || command == "LEAVE_GROUP" || command == "CLOSE_GROUP";
+    return command == "REPLAY_LEGACY_DETECTION" || command == "CREATE_GROUP" || command == "CREATE_INVITE" || command == "JOIN_GROUP" || command == "ADD_DETECTION" || command == "UPDATE_GROUP" || command == "REVOKE_INVITE" || command == "LEAVE_GROUP" || command == "CLOSE_GROUP";
 }
 fun handle(state: AppState, key: String, head: String, body: String) {
     val rid = field(head, 2); val command = field(head, 3); val n = count(body, "\t");
@@ -328,7 +330,7 @@ fun handle(state: AppState, key: String, head: String, body: String) {
         val time = unixTimeMs();
         if (!person.ok || !time.ok) { failure(state, key, rid, command, "storage_error", "NA"); return; }
         change(state, key, 1, field(person.value, 0)); change(state, key, 2, field(person.value, 1)); change(state, key, 3, field(person.value, 2));
-        response(state, key, rid, command, field(person.value, 0) + "\t" + field(person.value, 2) + "\tGM1\t" + time.value); return;
+        response(state, key, rid, command, field(person.value, 0) + "\t" + field(person.value, 2) + "\tGM2\t" + time.value); return;
     }
     if (participant == "") { failure(state, key, rid, command, "unauthenticated", outcome); return; }
     if (command == "PING") {
@@ -353,10 +355,15 @@ fun handle(state: AppState, key: String, head: String, body: String) {
     if (command == "JOIN_GROUP") { valid = valid && n == 4 && unsigned(stamp, true) && utf8Size(field(body, 3)).value == 64 && validateHex(field(body, 3), 32).ok; }
     if (command == "REVOKE_INVITE") { valid = valid && n == 4 && unsigned(stamp, true) && unsigned(field(body, 3), false); }
     if (command == "UPDATE_GROUP") { valid = valid && (n == 4 || n == 17) && unsigned(stamp, false) && validateField(field(body, 3), 128).ok; }
-    if (command == "ADD_DETECTION") {
+    val legacy = command == "REPLAY_LEGACY_DETECTION";
+    if (command == "ADD_DETECTION" || legacy) {
         valid = valid && n == 11 && unsigned(stamp, false) && unsigned(field(body, 3), true) && validateField(field(body, 4), 128).ok;
-        if (!valid) { failure(state, key, rid, command, "invalid_message", outcome); return; }
-        if (!integer(field(body, 5), -1000000, 1000000) || !integer(field(body, 6), -1000000, 1000000) || !integer(field(body, 7), 0, 35999) || !integer(field(body, 8), 0, 1000000) || (field(body, 9) != "" && !integer(field(body, 9), 0, 10000)) || !validateHex(field(body, 10), 256).ok) {
+        var latLimit = 90000000; var lonLimit = 180000000;
+        if (legacy) { latLimit = 1000000; lonLimit = 1000000; }
+        if (!valid || !integer(field(body, 5), -latLimit, latLimit) || !integer(field(body, 6), -lonLimit, lonLimit)) {
+            failure(state, key, rid, command, "invalid_message", outcome); return;
+        }
+        if (!integer(field(body, 7), 0, 35999) || !integer(field(body, 8), 0, 1000000) || (field(body, 9) != "" && !integer(field(body, 9), 0, 10000)) || !validateHex(field(body, 10), 256).ok) {
             failure(state, key, rid, command, "invalid_measurement", outcome); return;
         }
     }
@@ -369,10 +376,25 @@ fun handle(state: AppState, key: String, head: String, body: String) {
     if (group != "0") {
         val read = dbGetGroup(group);
         if (!read.ok) {
+            if (legacy && read.errorCode != 5) { failure(state, key, rid, command, "storage_error", "UNKNOWN"); return; }
             var code = "storage_error"; if (read.errorCode == 5) { code = "group_not_found"; }
             failure(state, key, rid, command, code, outcome); return;
         }
         info = read.value; previousState = field(info, 3); previousMap = field(info, 4);
+    }
+    if (legacy) {
+        val original = op + "\t" + group + "\t" + participant + "\t" + stamp + "\t" + field(info, 2) + "\t" + slice(body, "\t", 3, 11);
+        val prior = dbReplayLegacyGroupDetection(original);
+        if (prior.ok) {
+            response(state, key, rid, command, group + "\t" + op + "\t" + prior.value + "\t1");
+        } else {
+            if (prior.errorCode == 5) { failure(state, key, rid, command, "legacy_detection_not_saved", "NOT_SAVED"); }
+            else {
+                if (prior.errorCode == 6) { failure(state, key, rid, command, "operation_conflict", "NOT_SAVED"); }
+                else { state.recovering = true; failure(state, key, rid, command, "storage_error", "UNKNOWN"); }
+            }
+        }
+        return;
     }
     if (!replay) {
         if (command != "CREATE_GROUP" && command != "JOIN_GROUP") {
@@ -445,7 +467,7 @@ fun handle(state: AppState, key: String, head: String, body: String) {
             val entry = row(entries, i);
             if (field(entry, 1) == participant && field(entry, 4) == group) {
                 val target = field(entry, 0); change(state, target, 4, ""); change(state, target, 5, "0");
-                send(target, "GM1\tEVT\t0\tGROUP_ACCESS_ENDED\n" + group + "\t" + stateVersion + "\tleft");
+                send(target, "GM2\tEVT\t0\tGROUP_ACCESS_ENDED\n" + group + "\t" + stateVersion + "\tleft");
             }
             i = i + 1;
         }
@@ -456,17 +478,17 @@ fun handle(state: AppState, key: String, head: String, body: String) {
 
 fun main() {
     val config = readText("server.conf"); val identities = readText("identities.conf"); val maps = readText("maps.conf");
-    if (!config.ok || !identities.ok || !maps.ok) { println("GM1 startup failed: configuration unavailable"); return; }
+    if (!config.ok || !identities.ok || !maps.ok) { println("GM2 startup failed: configuration unavailable"); return; }
     val state = AppState(config.value, identities.value, maps.value);
-    if (!integer(setting(state, "listen_port"), 1, 65535) || !integer(setting(state, "public_port"), 1, 65535) || !name(setting(state, "public_ipv4"), 64) || !name(setting(state, "server_id"), 64) || utf8Size(setting(state, "server_master_key")).value != 64 || !validateHex(setting(state, "server_master_key"), 32).ok || !integer(setting(state, "max_connections"), 1, 128) || !integer(setting(state, "max_queue"), 1, 128) || !integer(setting(state, "max_points"), 1, 100000)) { println("GM1 startup failed: invalid configuration"); return; }
-    if (!validIdentities(state.identities)) { println("GM1 startup failed: invalid identities"); return; }
-    if (!validMaps(state.maps)) { println("GM1 startup failed: invalid maps"); return; }
+    if (!integer(setting(state, "listen_port"), 1, 65535) || !integer(setting(state, "public_port"), 1, 65535) || !name(setting(state, "public_ipv4"), 64) || !name(setting(state, "server_id"), 64) || utf8Size(setting(state, "server_master_key")).value != 64 || !validateHex(setting(state, "server_master_key"), 32).ok || !integer(setting(state, "max_connections"), 1, 128) || !integer(setting(state, "max_queue"), 1, 128) || !integer(setting(state, "max_points"), 1, 100000)) { println("GM2 startup failed: invalid configuration"); return; }
+    if (!validIdentities(state.identities)) { println("GM2 startup failed: invalid identities"); return; }
+    if (!validMaps(state.maps)) { println("GM2 startup failed: invalid maps"); return; }
     bindAppState(state);
     val database = dbListGroups("");
-    if (!database.ok) { println("GM1 startup failed: database unavailable"); return; }
+    if (!database.ok) { println("GM2 startup failed: database unavailable"); return; }
     val listener = listen(number(setting(state, "listen_port")));
-    if (!listener.ok) { println("GM1 startup failed: listener unavailable"); return; }
-    println("GM1 READY");
+    if (!listener.ok) { println("GM2 startup failed: listener unavailable"); return; }
+    println("GM2 READY");
 }
 fun acceptConnection(state: AppState, listener: ListenerRef, connection: ConnectionRef) {
     val id = connectionKey(connection);
@@ -486,7 +508,7 @@ fun handleMessage(state: AppState, connection: ConnectionRef, text: String, over
     val key = formatInt(id.value); val entry = find(state.connections, key);
     if (entry == "") { closeConnection(connection); return; }
     val head = row(text, 0); val body = row(text, 1); val rid = field(head, 2);
-    if (utf8Size(text).value > 4096 || count(text, "\n") != 2 || count(head, "\t") != 4 || field(head, 0) != "GM1" || field(head, 1) != "REQ" || !unsigned(rid, false) || !name(field(head, 3), 64) || field(entry, 6) == "1" || number(field(entry, 7)) >= 4096) { closeConnection(connection); return; }
+    if (utf8Size(text).value > 4096 || count(text, "\n") != 2 || count(head, "\t") != 4 || field(head, 0) != "GM2" || field(head, 1) != "REQ" || !unsigned(rid, false) || !name(field(head, 3), 64) || field(entry, 6) == "1" || number(field(entry, 7)) >= 4096) { closeConnection(connection); return; }
     val requests = state.seen; var i = 0; val total = count(requests, "\n");
     while (i < total) { if (row(requests, i) == key + "\t" + rid) { closeConnection(connection); return; } i = i + 1; }
     state.seen = append(state.seen, key + "\t" + rid);

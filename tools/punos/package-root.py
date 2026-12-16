@@ -13,20 +13,14 @@ def main():
     p.add_argument('--punos',type=Path,required=True)
     p.add_argument('--output',type=Path,required=True)
     p.add_argument('--client',type=Path,required=True)
-    p.add_argument('--assets',type=Path,help='Client assets directory; defaults to assets beside the ALBC')
     args=p.parse_args()
     root=args.punos/'System/rootfs';out=args.output
     out.mkdir(parents=True,exist_ok=True)
     shutil.copyfile(args.client,root/'punos/apps/tactical-client/client.albc')
-    assets=args.assets or args.client.parent/'assets'
-    grid=assets/'tactical-grid.ppm'
-    assert grid.is_file(),'Build client assets first: '+str(grid)
-    assert grid.read_bytes().startswith(b'P6\n1280 800\n255\n'),'Unexpected native chart dimensions'
     (root/'punos/assets').mkdir(parents=True,exist_ok=True)
-    shutil.copyfile(grid,root/'punos/assets/tactical-grid.ppm')
     required=['init','punos/bin/initserv','punos/bin/logserv','punos/bin/appserv',
               'punos/bin/displayserv','punos/bin/compositorserv','punos/bin/windowserv',
-              'punos/bin/IOserv','punos/bin/tactical-session','punos/bin/gon-on-vm']
+              'punos/bin/IOserv','punos/bin/locationserv','punos/bin/tactical-session','punos/bin/gon-on-vm']
     for name in required:
         path=root/name
         assert path.is_file(),name
@@ -60,12 +54,12 @@ def main():
     if config.exists():shutil.copyfile(config,out/'kernel.config')
     manifest={'runtime':'PUNos native /init, initserv, GUI, GVM; no Debian or browser adapter',
               'punos':'00b594e1e44fc56bf24da0a01cddf101d34255c8',
-              'gvm':'9d1cf900ffc22c6d4130787d65f9ce34e64d9aba',
+              'gvm':json.loads((Path(__file__).resolve().parents[2]/'docs/components.lock.json').read_text())['GVM']['commit'],
               'platform_changes':['native fbdev scanout','single-app session with real IOserv input',
                                   'UTM kernel profile','QEMU USB tablet routing',
                                   'GVM bitmap text scale 2','GVM client dashboard 1280x800'],
               'client_module_sha256':hashlib.sha256(args.client.read_bytes()).hexdigest(),
-              'assets':{'tactical-grid.ppm':hashlib.sha256(grid.read_bytes()).hexdigest()},
+              'map':'MAP1',
               'native_elfs':required,'sha256':{}}
     for path in out.iterdir():
         if path.is_file() and path.name!='manifest.json':

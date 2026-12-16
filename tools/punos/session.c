@@ -94,7 +94,7 @@ static IpcConnectionHandle shell_open(u8 token[32]) {
 }
 static void drain(i32 fd) {
     static usize matched;
-    const char *marker="GM1 CLIENT READY\n";
+    const char *marker="GM2 CLIENT READY\n";
     char bytes[1024]; ssize_t n;
     do {
         n=read(fd,bytes,sizeof(bytes));

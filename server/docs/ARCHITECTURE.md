@@ -150,8 +150,8 @@ gonmap1:<IPv4>:<port>:<group_id>:<invitation_code>
 | Работать с группой | `dbCreateGroup`, `dbGetGroup`, `dbListGroups`, `dbUpdateGroup`, `dbCloseGroup` |
 | Работать с членством | `dbGetGroupMembership`, `dbListGroupMembers`, `dbLeaveGroup` |
 | Работать с приглашением | `dbCreateInvitation`, `dbFindInvitation`, `dbRevokeInvitation`, `dbJoinGroupByInvitation` |
-| Сохранять точку | `dbSaveGroupDetection` |
-| Читать карту и обнаружение | `dbReadMapSnapshot`, `dbGetGroupDetection`, `dbGetMapPoint` |
+| Сохранять точку | `dbSaveGroupDetectionGeo` |
+| Читать географическую карту | `dbReadMapSnapshotGeo` |
 | Узнавать результат операции | `dbGetOperationResult` |
 
 ### Обычные функции бэкенда
@@ -215,7 +215,7 @@ gonmap1:<IPv4>:<port>:<group_id>:<invitation_code>
 
 Повтор уже выполненной собственной операции может возвращать исходное подтверждение после изменения членства. Такое подтверждение не даёт текущего доступа к карте и не восстанавливает членство само по себе.
 
-## 8. Протокол клиента и сервера: GM1
+## 8. Протокол клиента и сервера: GM2
 
 ### Обрамление TCP
 
@@ -228,10 +228,10 @@ gonmap1:<IPv4>:<port>:<group_id>:<invitation_code>
 Первую строку составляет заголовок; после неё идёт `\n` и тело. Поля одной строки разделяются `\t`. В примерах ниже `\t` и `\n` обозначают настоящие символы разделителей, а не два печатных знака.
 
 ```text
-GM1\tREQ\trequest_id\tCOMMAND\n<body>
-GM1\tRES\trequest_id\tCOMMAND\tOK\n<body>
-GM1\tRES\trequest_id\tCOMMAND\tERR\ncode\toutcome\tmessage
-GM1\tEVT\t0\tEVENT_NAME\n<body>
+GM2\tREQ\trequest_id\tCOMMAND\n<body>
+GM2\tRES\trequest_id\tCOMMAND\tOK\n<body>
+GM2\tRES\trequest_id\tCOMMAND\tERR\ncode\toutcome\tmessage
+GM2\tEVT\t0\tEVENT_NAME\n<body>
 ```
 
 `request_id` нужен для сопоставления ответа запросу и уникален в текущем соединении. У события нет запроса, поэтому используется `0`.
@@ -263,7 +263,7 @@ GM1\tEVT\t0\tEVENT_NAME\n<body>
 | `JOIN_GROUP` | `groupId operationId operationTimeMs invitationCode` | Подтверждение членства |
 | `OPEN_GROUP` | `groupId` | Поток полного снимка, затем подписка на события |
 | `SYNC` | `groupId` | Новый полный снимок открытой группы |
-| `ADD_DETECTION` | `groupId operationId coordinateSystemId capturedAtMs targetId xMm yMm azimuthCdeg distanceMm confidence frameReferenceHex` | ID обнаружения, точки и версии |
+| `ADD_DETECTION` | `groupId operationId coordinateSystemId capturedAtMs targetId latitudeE6 longitudeE6 azimuthCdeg distanceMm confidence frameReferenceHex` | ID обнаружения, точки и версии |
 | `GET_MEMBERS` | `groupId` | Страницы участников без секретов |
 | `UPDATE_GROUP` | `groupId operationId expectedStateVersion name [map[13]]` | Обновлённая группа и версии |
 | `REVOKE_INVITE` | `groupId operationId operationTimeMs invitationId` | Подтверждение отзыва |
@@ -274,6 +274,21 @@ GM1\tEVT\t0\tEVENT_NAME\n<body>
 `operationTimeMs` для создания/входа/выхода/закрытия определяет записываемое время действия. Клиент сохраняет его вместе с командой и не меняет при повторе. Сервер проверяет допустимое отклонение от своего времени и ограничения БД. Для подтверждённого повтора проверка исходного результата выполняется раньше проверки возраста команды.
 
 Для новой операции с `operationTimeMs` начальная политика часов — отклонение не более 300000 мс от доверенного времени сервера; затем проверяются ограничения времени входа, выхода и сессии из БД. Клиент использует время из `HELLO` для оценки сдвига своих часов. Если старая команда точно не сохранена и больше не проходит проверку времени, клиент завершает её как отклонённую и только по новому действию пользователя создаёт другую операцию.
+
+### Повтор после обновления
+
+Команда `REPLAY_LEGACY_DETECTION` передаётся в GM2. Тело совпадает побайтно с
+исходным GM1 `ADD_DETECTION`, включая operationId и локальные xMm yMm.
+Сервер берёт автора из подключения, сессию из группы и вызывает
+`dbReplayLegacyGroupDetection`. При совпадении он возвращает
+`groupId operationId detectionId pointId stateVersion mapVersion 1`.
+Новая запись и событие не создаются. При отсутствии результата БД возвращается
+`legacy_detection_not_saved NOT_SAVED`, при конфликте — `operation_conflict NOT_SAVED`,
+при недоступности хранилища — `storage_error UNKNOWN`.
+
+В географическую выборку попадают только записи v2. Для старых точек без
+подтверждённой привязки нет автоматического пересчёта по метаданным map[13].
+Для сохранения прежних приглашений оставлен исходный префикс HMAC GM1-INVITE.
 
 В `ADD_DETECTION` время относится к кадру, а не к моменту получения сервером. Сервер не заменяет его новым временем отправки.
 
@@ -313,7 +328,7 @@ anchorX anchorY minX minY maxX maxY scalePpm orientation
 
 ### Ответы чтения и ошибки
 
-`HELLO` возвращает `participantId displayName GM1 serverTimeMs`. Имя берётся из сохранённой записи участника. `PING` возвращает `PONG serverTimeMs`; команда в заголовке ответа остаётся `PING`. Тело запроса `PING` пустое, поэтому сообщение заканчивается переводом строки после заголовка.
+`HELLO` возвращает `participantId displayName GM2 serverTimeMs`. Имя берётся из сохранённой записи участника. `PING` возвращает `PONG serverTimeMs`; команда в заголовке ответа остаётся `PING`. Тело запроса `PING` пустое, поэтому сообщение заканчивается переводом строки после заголовка.
 
 `GET_MEMBERS` возвращает поток с одним `request_id`. Каждая приведённая фаза — отдельное сообщение `RES ... GET_MEMBERS OK`; поля строки разделяются табуляцией, строки — переводом строки:
 
@@ -337,7 +352,7 @@ END listId groupId stateVersion
 
 | Событие | Тело | Действие клиента |
 | --- | --- | --- |
-| `POINT_ADDED` | `groupId previousMapVersion mapVersion stateVersion pointId detectionId type xMm yMm` | Применить новую точку при совпадении предыдущей версии |
+| `POINT_ADDED` | `groupId previousMapVersion mapVersion stateVersion pointId detectionId type latitudeE6 longitudeE6` | Применить новую точку при совпадении предыдущей версии |
 | `GROUP_CHANGED` | `groupId stateVersion name` | Обновить название/метаданные |
 | `MEMBERS_CHANGED` | `groupId stateVersion` | При необходимости перечитать участников |
 | `MAP_RESET` | `groupId mapVersion stateVersion` | Выполнить `SYNC` и заменить карту целиком |
@@ -366,8 +381,8 @@ END listId groupId stateVersion
 | Проверить роль | `dbGetGroupMembership(groupId, participantId)` |
 | `GET_MEMBERS` | `dbListGroupMembers(groupId, cursor)` с чтением имён через `dbGetParticipant` |
 | `UPDATE_GROUP` | `dbUpdateGroup(record)` |
-| `ADD_DETECTION` | `dbSaveGroupDetection(record)` |
-| `OPEN_GROUP` / `SYNC` | `dbReadMapSnapshot(groupId, cursor)` |
+| `ADD_DETECTION` | `dbSaveGroupDetectionGeo(record)` |
+| `OPEN_GROUP` / `SYNC` | `dbReadMapSnapshotGeo(groupId, cursor)` |
 | `REVOKE_INVITE` | `dbRevokeInvitation(record)` |
 | `LEAVE_GROUP` | `dbLeaveGroup(record)` |
 | `CLOSE_GROUP` | `dbCloseGroup(record)` |
@@ -379,13 +394,13 @@ END listId groupId stateVersion
 
 ```text
 operationId groupId authorId coordinateSystemId
-sessionId timestamp targetId x y azimuth distance confidence frameReference
+sessionId timestamp targetId latitudeE6 longitudeE6 azimuth distance confidence frameReference
 ```
 
 Реальная строка содержит 13 полей через табуляцию. `authorId` берётся из проверенного подключения, `sessionId` — из группы. Они не копируются из произвольных полей клиента.
 
 - `timestamp` — время кадра в миллисекундах Unix.
-- `x`, `y` — локальные миллиметры, диапазон каждой оси `-1000000..1000000`.
+- `latitudeE6 longitudeE6` — широта и долгота WGS 84 в миллионных долях градуса. Диапазоны ±90000000 и ±180000000 включают границы и ноль. Выход за них даёт `ERR invalid_message NOT_SAVED`.
 - `azimuth` — итоговый азимут цели от камеры относительно локального севера, по часовой стрелке, в сотых долях градуса `0..35999`. Это сумма курса камеры и относительного угла CVless после нормализации, а не исходный относительный угол.
 - `distance` — миллиметры `0..1000000`.
 - `confidence` — целое `0..10000`; пустое поле означает отсутствие оценки.
@@ -447,7 +462,7 @@ verifier = lowerHex(SHA256(ASCII(invitationCode)))
 
 1. Прочитать актуальные группу и членство. Действующий участник может открыть закрытую группу в режиме чтения.
 2. Установить `SYNCHRONIZING` и приостановить применение клиентом точечных событий этой группы.
-3. Прочитать `dbReadMapSnapshot(groupId, "")`.
+3. Прочитать `dbReadMapSnapshotGeo(groupId, "")`.
 4. Отправить начало снимка и затем все страницы по возвращаемым курсорам.
 5. На статусе `RESTART` или ошибке отправить `ABORT`, отбросить формируемый снимок. Клиент начинает новый запрос с новым ID.
 6. После последней страницы отправить завершение, включить подписку и установить `READY` либо `READ_ONLY`.
@@ -461,7 +476,7 @@ verifier = lowerHex(SHA256(ASCII(invitationCode)))
 ```text
 BEGIN snapshotId groupId sessionId stateVersion mapVersion closed name map[13]
 PAGE snapshotId groupId stateVersion mapVersion pointCount
-pointId detectionId type xMm yMm
+pointId detectionId type latitudeE6 longitudeE6
 ...до 32 строк точек...
 END snapshotId groupId mapVersion
 ```
@@ -478,7 +493,7 @@ END snapshotId groupId mapVersion
 2. Проверить, является ли ключ операции подтверждённым повтором.
 3. Для нового запроса проверить открытое состояние группы, действующее членство, соответствие выбранной группе, систему координат, размеры и диапазоны измерений.
 4. Прочитать актуальную группу и запомнить `previousMapVersion`.
-5. Сформировать строку `dbSaveGroupDetection` с проверенным автором и сессией группы.
+5. Сформировать строку `dbSaveGroupDetectionGeo` с проверенным автором и сессией группы.
 6. Дождаться результата сохранения либо разрешить неоднозначный исход по правилам раздела 13.
 7. Обновить кэш только по подтверждённым данным.
 8. Отправить автору ACK с ID обнаружения, точки и версиями.

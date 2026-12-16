@@ -34,7 +34,7 @@ def main():
                     chunk = os.read(reader,65536)
                     sys.stdout.buffer.write(chunk); sys.stdout.buffer.flush()
                     buffered = (buffered+chunk)[-4096:]
-                    if b'GM1 READY\n' in buffered:
+                    if b'GM2 READY\n' in buffered:
                         ready = True
                 if process.poll() is not None:
                     return process.returncode if process.returncode else (0 if ready else 1)

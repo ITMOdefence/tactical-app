@@ -42,14 +42,14 @@ class Peer:
         return head.split('\t'), body
     def request(self, cmd, fields=()):
         self.seq += 1
-        data = (f'GM1\tREQ\t{self.seq}\t{cmd}\n' + '\t'.join(map(str, fields))).encode()
+        data = (f'GM2\tREQ\t{self.seq}\t{cmd}\n' + '\t'.join(map(str, fields))).encode()
         self.socket.sendall(struct.pack('!I', len(data)) + data)
         while True:
             head, body = self.receive()
             if head[1] == 'EVT':
                 self.events.append((head[3], body.split('\t')))
             else:
-                assert head[:4] == ['GM1', 'RES', str(self.seq), cmd], head
+                assert head[:4] == ['GM2', 'RES', str(self.seq), cmd], head
                 return head[4], body
     def ok(self, cmd, fields=()):
         status, body = self.request(cmd, fields)
@@ -66,7 +66,7 @@ class Peer:
         assert begin[0] == 'BEGIN', body
         while True:
             head, body = self.receive()
-            assert head == ['GM1', 'RES', str(self.seq), cmd, 'OK'], head
+            assert head == ['GM2', 'RES', str(self.seq), cmd, 'OK'], head
             parts = body.split('\n')
             fields = parts[0].split('\t')
             if fields[0] == 'END':
@@ -142,7 +142,7 @@ class ServerTests(unittest.TestCase):
         peer = Peer(self.port)
         self.peers.append(peer)
         result = peer.ok('HELLO',[name,self.credentials[name],name.title()])
-        self.assertEqual(result[2], 'GM1')
+        self.assertEqual(result[2], 'GM2')
         return peer
     def operation(self):
         self.op += 1
@@ -185,6 +185,29 @@ class ServerTests(unittest.TestCase):
         changed = command.copy(); changed[5] = '11'
         owner.error('operation_conflict','ADD_DETECTION',changed)
         self.assertEqual(len(guest.stream('SYNC',group)[1]),1)
+    def test_legacy_replay_and_mixed_pages(self):
+        self.stop()
+        fifo = self.root / 'output'
+        reader = os.open(fifo, os.O_RDWR | os.O_NONBLOCK)
+        try:
+            subprocess.run([self.vm, '--stdout-path', str(fifo), '--app-id', 'tactical-backend',
+                            '--data-root', str(self.root), '--assets-root', str(self.root),
+                            str(self.module.with_name('legacy.albc'))], check=True, timeout=60)
+            self.assertIn(b'MIXED PASS', os.read(reader,4096))
+        finally:
+            os.close(reader)
+            self.start()
+        owner = self.peer()
+        expected = [['33','33','1','59938630','30314130'], ['67','67','1','59938630','30314130']]
+        self.assertEqual(owner.stream('OPEN_GROUP','1')[1],expected)
+        original = ['1','2','7','1100','','10','-20','9000','3000','','00ff']
+        self.assertEqual(owner.ok('REPLAY_LEGACY_DETECTION',original),['1','2','1','1','2','2','1'])
+        self.assertEqual(owner.stream('SYNC','1')[1],expected)
+        self.assertEqual(owner.events,[])
+        original[6] = '-21'
+        owner.error('operation_conflict','REPLAY_LEGACY_DETECTION',original)
+        owner.error('operation_conflict','ADD_DETECTION',original)
+
     def test_pagination(self):
         owner = self.peer(); group,_ = self.group(owner)
         for i in range(35):
@@ -243,8 +266,25 @@ class ServerTests(unittest.TestCase):
         owner.error('invalid_message','CREATE_GROUP',['01',now(),'X',*MAP])
         owner.error('invalid_message','UNKNOWN',[])
         group,_ = self.group(owner)
-        owner.error('invalid_measurement','ADD_DETECTION',self.detection(group,'1000001'))
+        for lat, lon in [('90000001','0'),('-90000001','0'),('0','180000001'),('0','-180000001')]:
+            command = self.detection(group,lat)
+            command[6] = lon
+            self.assertEqual(owner.error('invalid_message','ADD_DETECTION',command)[1],'NOT_SAVED')
+        old = self.detection(group)
+        self.assertEqual(owner.error('legacy_detection_not_saved','REPLAY_LEGACY_DETECTION',old)[1],'NOT_SAVED')
         self.assertEqual(owner.stream('SYNC',group)[1],[])
+
+    def test_geo_limits_and_format_conflict(self):
+        owner = self.peer()
+        group,_ = self.group(owner)
+        pairs = [('59938630','30314130'),('-90000000','180000000'),('90000000','-180000000'),('0','0')]
+        for lat, lon in pairs:
+            command = self.detection(group,lat)
+            command[6] = lon
+            owner.ok('ADD_DETECTION',command)
+            self.assertEqual(owner.event('POINT_ADDED')[-2:],[lat,lon])
+        owner.error('operation_conflict','REPLAY_LEGACY_DETECTION',command)
+        self.assertEqual([tuple(r[3:]) for r in owner.stream('SYNC',group)[1]],pairs)
     def test_create_group_replay_keeps_original_result(self):
         owner = self.peer()
         command = [self.operation(),now(),'Original',*MAP]
@@ -264,7 +304,7 @@ class ServerTests(unittest.TestCase):
     def test_lost_ack_does_not_duplicate_committed_point(self):
         owner,guest,group = self.joined(); command = self.detection(group)
         owner.seq += 1
-        data = (f'GM1\tREQ\t{owner.seq}\tADD_DETECTION\n'+'\t'.join(command)).encode()
+        data = (f'GM2\tREQ\t{owner.seq}\tADD_DETECTION\n'+'\t'.join(command)).encode()
         owner.socket.sendall(struct.pack('!I',len(data))+data)
         guest.event('POINT_ADDED')  # Proves commit without consuming the author's ACK.
         owner.close(); reconnected = self.peer()

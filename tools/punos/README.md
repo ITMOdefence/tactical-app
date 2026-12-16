@@ -1,7 +1,7 @@
 # PUNos Tactical — нативный образ для UTM
 
 Этот профиль загружает ядро PUNos 6.12.111-punos, собственный `/init`, initserv,
-logserv, appserv, displayserv, compositorserv, windowserv, IOserv и GVM.
+logserv, appserv, displayserv, compositorserv, windowserv, IOserv, locationserv и GVM.
 Приложение рисуется на виртуальном дисплее UTM через `/dev/fb0`.
 В initramfs нет Debian, Python, браузера или прокси графического ввода.
 
@@ -12,7 +12,7 @@ logserv, appserv, displayserv, compositorserv, windowserv, IOserv и GVM.
 
 Открыть `PUNos Tactical.utm` в UTM и нажать ▶. Окно клиента появляется после
 старта системных сервисов. Интернет для загрузки образа не требуется.
-На этом Mac VM уже добавлена в библиотеку UTM под именем **PUNos Tactical**.
+Используйте комплект, собранный из текущего профиля ALBC 3.5.
 На Apple Silicon используется эмуляция x86_64; запуск и обновления окна могут
 занимать несколько секунд.
 
@@ -20,29 +20,25 @@ logserv, appserv, displayserv, compositorserv, windowserv, IOserv и GVM.
 абсолютный путь `Data/punos-data.img`. При переносе комплекта нужно обновить этот
 путь в настройках QEMU либо заново создать комплект через `make-utm.py`.
 
-В клиенте:
+Подключиться и создать группу. Выбрать «Вручную», применить широту
+`59,938630` и долготу `30.314130`. Открыть «Цель», ввести `59.938880`
+и `30.313830`, проверить полый маркер и сохранить. Подтверждённая точка
+появится красным к северо-западу от центра.
 
-1. Нажать `Connect / reconnect`.
-2. Нажать поле ввода, набрать `create test`, нажать `Run command`.
-3. Для проверки обнаружения ввести `detect 1200 -300 9000 1200` и выполнить команду.
-   Время этой ручной операции берётся из часов GVM.
-4. `members`, `invite`, `next` показывают участников, приглашение и следующие страницы.
-5. Кнопка `Synchronize map` перечитывает сохранённую карту.
-
-Поле сейчас не очищается автоматически: перед новой командой удалить прежний
-текст клавишей Backspace. Клавиатурный ввод поддерживает текущий базовый UI GVM.
-Захват и освобождение ввода UTM — Command+Option.
+Для проверки режима «Датчик GNSS» запустить на хосте из каталога PUNos
+`python3 System/gps-test/simulate_location.py`. Профиль UTM перенаправляет
+127.0.0.1 порт 19000 в гостевую систему на порт 9000 для locationserv.
+Стенд трактует PMAG как направление от географического севера. Для платы
+с магнитометром нужна согласованная поправка с учётом установки и склонения.
+Без настройки GVM сообщает о недоступности направления.
 
 **F12** закрывает клиент и сервер, синхронизирует ext4-том и выключает PUNos.
 Для сохранности данных использовать F12 вместо принудительного Stop.
 
-Карта в текущем клиенте отображается списком координат. Камера, распознавание
-CVless и географическая привязка всё ещё находятся за границами первого этапа.
-
 ## Состав и изменения платформы
 
 - PUNos: `00b594e1e44fc56bf24da0a01cddf101d34255c8`.
-- GVM: `9d1cf900ffc22c6d4130787d65f9ce34e64d9aba`, ALBC 3.4.
+- GVM и Gon-On используют ALBC 3.5.
 - Остальные версии — `docs/components.lock.json`.
 - `kernel.config`: встроенные драйверы virtio/USB, evdev, DRM/fbdev, ext4.
 - `fbdev.h` и `apply-platform.py`: нативный scanout software-композитора PUNos
@@ -82,13 +78,22 @@ bc, bison, flex, libelf-dev, libssl-dev, curl, xz-utils, cpio, e2fsprogs.
 3. До сборки GVM с закреплёнными PUNos/DeathBoobs применить
    `python3 tools/punos/patch-font.py /path/to/GVM`, затем
    `python3 tools/punos/patch-dashboard.py /path/to/GVM`.
+   Для симулятора собрать чистую копию командой
+   `make -C /path/to/GVM HEADING_CORRECTION_CDEG=0 all`.
+   Подготовить модули `client/build/client.albc` и `server/build/server.albc`
+   с помощью закреплённого Gon-On.
 4. `bash tools/punos/build-userspace.sh /path/to/PUNos /path/to/GVM`.
-   Текущий сценарий берёт ALBC из `/opt/tactical/app/{client,server}/build/`;
-   эти модули предварительно компилируются согласованным Gon-On.
 5. `python3 tools/punos/package-root.py --punos /path/to/PUNos --output /path/to/artifacts --client /path/to/client.albc`.
-6. Перенести артефакты на Mac, распаковать сжатый raw ext4-том и выполнить
+6. Перенести артефакты на Mac, выполнить
    `python3 tools/punos/make-utm.py --artifacts /path/to/artifacts --template /path/to/config.plist --output /path/to/new-kit`.
 
 Повторная упаковка сохраняет уже существующий том данных. Создание UTM-комплекта
 не перезаписывает существующий output. Артефакты и контрольные суммы записываются
 в manifest.json. Патчи профиля применяются только к отдельной копии исходников.
+
+## Проверка без UTM
+
+При наличии qemu-system-x86_64 и Python запустить из tactical-app
+`python3 tools/punos/test-map-boot.py /path/to/artifacts /path/to/screens`.
+Использовать исходный тестовый том без групп. Сценарий работает на временной
+копии, проверяет пиксели карты, выключает систему и загружает её повторно.

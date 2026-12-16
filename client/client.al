@@ -4,7 +4,6 @@ class ClientView {
     var page: Int = 0;
     var plotPage: Int = 0;
     var plotNote: String = "";
-    var zoomPoints: Bool = false;
     var connecting: Bool = false;
     var restoringGroup: String = "";
     var showingMembers: Bool = false;
@@ -15,8 +14,8 @@ class ClientView {
     var displayedText: String = "";
     var previewGroup: String = "";
     var previewMap: String = "";
-    var previewX: Int = 0;
-    var previewY: Int = 0;
+    var previewLatitudeE6: Int = 0;
+    var previewLongitudeE6: Int = 0;
     var previewAzimuth: Int = 0;
     var previewDistance: Int = 0;
     var previewCaptured: String = "";
@@ -29,10 +28,22 @@ class AppState {
     val window: WindowRef;
     val session: Session;
     val view: ClientView;
+    var positionMode: String = "MANUAL";
+    val manualPosition: GeoPosition;
+    val lastGnssPosition: GeoPosition;
+    var positionState: String = "NONE";
+    var positionError: String = "";
+    var generation: Int = 0;
+    var fixPending: Bool = false;
+    var timerPending: Bool = false;
+    var metresPerDivision: Int = 25;
+    var heading: String = "";
     var currentTicket: Int = 0;
     var nextTicket: Int = 0;
 
     constructor(window: WindowRef, session: Session) {
+        this.manualPosition = GeoPosition();
+        this.lastGnssPosition = GeoPosition();
         this.window = window;
         this.session = session;
         this.view = ClientView();
@@ -57,14 +68,14 @@ fun accessProgress(state: AppState): String {
 
 fun pointStatus(state: AppState): String {
     val session = state.session;
-    if (session.active == "ADD_DETECTION") { return "Point: waiting for server\n"; }
+    if (session.active == "ADD_DETECTION" || session.active == "REPLAY_LEGACY_DETECTION") { return "Point: waiting for server\n"; }
     if (hasPointPreview(state)) {
         if (state.view.previewCaptured != "") { return "Sample: selected point ready\n"; }
         return "Point: preview ready\n";
     }
-    if (session.lastCommand != "ADD_DETECTION") { return ""; }
+    if (session.lastCommand != "ADD_DETECTION" && session.lastCommand != "REPLAY_LEGACY_DETECTION") { return ""; }
     if (session.lastOutcome == "ACK" && field(session.lastResult, 0) == session.group) { return "Point: saved\n"; }
-    if (session.pendingCommand != "ADD_DETECTION" || field(session.pendingBody, 0) != session.group) { return ""; }
+    if ((session.pendingCommand != "ADD_DETECTION" && session.pendingCommand != "REPLAY_LEGACY_DETECTION") || field(session.pendingBody, 0) != session.group) { return ""; }
     if (session.lastOutcome == "NOT_SAVED") { return "Point: rejected\n"; }
     return "Point: outcome unknown\n";
 }
@@ -95,7 +106,7 @@ fun mapHeader(state: AppState): String {
 fun displayPage(state: AppState) {
     val progress = accessProgress(state);
     if (progress != "") {
-        setWindowText(state, mapHeader(state) + progress + "\n" + pointStatus(state) + state.view.plotNote);
+        setWindowText(state, positionStatus(state) + mapHeader(state) + progress + "\n" + pointStatus(state) + state.view.plotNote);
         return;
     }
     val total = count(state.view.output, "\n");
@@ -107,7 +118,7 @@ fun displayPage(state: AppState) {
     if (total > 3) {
         footer = "\nText " + formatInt(state.view.page + 1) + "/" + formatInt((total + 2) / 3);
     }
-    setWindowText(state, mapHeader(state) + pointStatus(state) + plot + groupActionSummary(state) +
+    setWindowText(state, positionStatus(state) + mapHeader(state) + pointStatus(state) + plot + groupActionSummary(state) +
         slice(state.view.output, "\n", state.view.page * 3, end) + footer);
 }
 fun setOutput(state: AppState, message: String) {
@@ -147,6 +158,7 @@ fun accessErrorReason(code: String): String {
     if (code == "group_closed") { return "Group is closed."; }
     if (code == "server_busy") { return "Server is busy. Try again shortly."; }
     if (code == "storage_error") { return "Server could not access its storage."; }
+    if (code == "legacy_detection_not_saved") { return "Старая точка не сохранена. Отмените операцию и введите координаты."; }
     if (code == "invalid_time") { return "Check the device clock."; }
     return "Server rejected the request (" + code + ").";
 }
@@ -161,7 +173,7 @@ fun sessionMessage(session: Session): String {
         if (session.lastCommand == "CREATE_INVITE") {
             return "Invitation ID: " + field(session.lastResult, 2) + "\n" + field(session.lastResult, 6);
         }
-        if (session.lastCommand == "ADD_DETECTION") { return "Point ID: " + field(session.lastResult, 3); }
+        if (session.lastCommand == "ADD_DETECTION" || session.lastCommand == "REPLAY_LEGACY_DETECTION") { return "Point ID: " + field(session.lastResult, 3); }
         if (session.lastCommand == "UPDATE_GROUP") { return "Group renamed."; }
         if (session.lastCommand == "REVOKE_INVITE") {
             return "Revoked invitation #" + field(session.lastResult, 2) + ".";
@@ -268,7 +280,7 @@ fun mapCoordinates(state: AppState): String {
     while (i < end) {
         val point = row(state.session.points, i);
         if (point == "") { return text; }
-        text = append(text, "#" + field(point, 0) + ": " + field(point, 3) + ", " + field(point, 4) + " mm");
+        text = append(text, "#" + field(point, 0) + ": " + degrees(number(field(point, 3))) + ", " + degrees(number(field(point, 4))));
         i = i + 1;
     }
     return text;
@@ -279,88 +291,6 @@ fun render(state: AppState) {
     state.view.showingMap = true;
     plotMap(state);
     setOutput(state, mapCoordinates(state));
-}
-
-// Uniform scale in a 576px square: multiplication stays within signed Int.
-// IDs and server versions never pass through these bounded coordinate helpers.
-fun mapAxis(value: Int, lower: Int, upper: Int, span: Int): Int {
-    if (lower < -1000000 || upper > 1000000 || lower >= upper ||
-        value < lower || value > upper || span < upper - lower || span > 2000000) { return -1; }
-    return (value - lower) * 576 / span + (576 - (upper - lower) * 576 / span) / 2;
-}
-fun plotMap(state: AppState) {
-    // drawImage atomically replaces the background and clears previous markers.
-    val background = drawImage(state.window, "tactical-grid.ppm");
-    val total = count(state.session.points, "\n");
-    val pages = (total + 255) / 256;
-    if (state.view.plotPage >= pages) { state.view.plotPage = 0; }
-    if (!background.ok) { state.view.plotNote = "Map asset unavailable"; return; }
-    if (state.session.map == "" || state.session.group == "") { state.view.plotNote = ""; return; }
-    val minX = parseInt(field(state.session.map, 7)); val minY = parseInt(field(state.session.map, 8));
-    val maxX = parseInt(field(state.session.map, 9)); val maxY = parseInt(field(state.session.map, 10));
-    if (!minX.ok || !minY.ok || !maxX.ok || !maxY.ok) { state.view.plotNote = "Invalid map bounds"; return; }
-    var left = minX.value; var bottom = minY.value; var right = maxX.value; var top = maxY.value;
-    if (!supportedMapBounds(left, bottom, right, top)) { state.view.plotNote = "Unsupported map bounds"; return; }
-    val preview = hasPointPreview(state);
-    val fit = state.view.zoomPoints && (total > 0 || preview);
-    if (fit) {
-        left = 1000000; bottom = 1000000; right = -1000000; top = -1000000;
-        var index = 0;
-        while (index < total) {
-            val point = row(state.session.points, index); val x = number(field(point, 3)); val y = number(field(point, 4));
-            if (x < left) { left = x; } if (x > right) { right = x; }
-            if (y < bottom) { bottom = y; } if (y > top) { top = y; }
-            index = index + 1;
-        }
-        if (preview) {
-            if (state.view.previewX < left) { left = state.view.previewX; }
-            if (state.view.previewX > right) { right = state.view.previewX; }
-            if (state.view.previewY < bottom) { bottom = state.view.previewY; }
-            if (state.view.previewY > top) { top = state.view.previewY; }
-        }
-        left = left - 1000; right = right + 1000; bottom = bottom - 1000; top = top + 1000;
-        if (left < -1000000) { left = -1000000; } if (right > 1000000) { right = 1000000; }
-        if (bottom < -1000000) { bottom = -1000000; } if (top > 1000000) { top = 1000000; }
-    }
-    var span = right - left; if (top - bottom > span) { span = top - bottom; }
-    if (state.view.zoomPoints && span < 20000) { span = 20000; }
-    var i = state.view.plotPage * 256; var end = i + 256; if (end > total) { end = total; }
-    var shown = 0;
-    while (i < end) {
-        val point = row(state.session.points, i);
-        val x = mapAxis(number(field(point, 3)), left, right, span);
-        val y = mapAxis(number(field(point, 4)), bottom, top, span);
-        if (x >= 0 && y >= 0) {
-            val marker = drawMarker(state.window, 584 + x, 752 - y);
-            if (!marker.ok) { state.view.plotNote = "Map render failed"; return; }
-            shown = shown + 1;
-        }
-        i = i + 1;
-    }
-    if (preview) {
-        val x = mapAxis(state.view.previewX, left, right, span);
-        val y = mapAxis(state.view.previewY, bottom, top, span);
-        if (x >= 0 && y >= 0) {
-            drawMarker(state.window, 577 + x, 745 - y);
-            drawMarker(state.window, 591 + x, 745 - y);
-            drawMarker(state.window, 577 + x, 759 - y);
-            drawMarker(state.window, 591 + x, 759 - y);
-        }
-    }
-    var scale = formatInt(span / 8) + " mm";
-    if (span < 8) { scale = "<1 mm"; }
-    var mode = "Bounds";
-    if (fit) { mode = "Fit points"; }
-    state.view.plotNote = mode + " | Grid " + scale + "\n" + formatInt(total) + " points";
-    if (pages > 0) {
-        state.view.plotNote = state.view.plotNote + " | Map " + formatInt(state.view.plotPage + 1) +
-            "/" + formatInt(pages) + " | " + formatInt(shown) + " shown";
-    }
-}
-
-fun supportedMapBounds(left: Int, bottom: Int, right: Int, top: Int): Bool {
-    return left >= -1000000 && bottom >= -1000000 && right <= 1000000 && top <= 1000000 &&
-        left < right && bottom < top;
 }
 
 fun clearPointPreview(state: AppState) {
@@ -374,7 +304,6 @@ fun refreshView(state: AppState) {
     if (state.view.plottedGroup != session.group) {
         state.view.plottedGroup = session.group;
         state.view.plotPage = 0;
-        state.view.zoomPoints = false;
         state.view.showingMembers = false;
         state.view.showingMap = true;
         clearPointPreview(state);
@@ -411,13 +340,20 @@ fun handleButton(state: AppState, buttonId: Int) {
     if (buttonId == 12) { state.view.page = state.view.page + 1; displayPage(state); return; }
     state.session.notice = "";
     state.view.seenNotice = "";
-    if ((buttonId == 13 || buttonId == 14) && state.session.map == "") { return; }
+    if (buttonId == 30) { switchPositionMode(state); return; }
+    if (buttonId == 33) { applyManualPosition(state, input(state, 31), input(state, 32)); return; }
+    if (buttonId == 13 && state.session.map == "") { return; }
     if (buttonId == 13) {
         state.view.showingMembers = false;
         state.view.plotPage = state.view.plotPage + 1; render(state); return;
     }
     if (buttonId == 14) {
-        state.view.showingMembers = false; state.view.zoomPoints = !state.view.zoomPoints; render(state); return;
+        var scale = 10;
+        if (state.metresPerDivision == 10) { scale = 25; }
+        if (state.metresPerDivision == 25) { scale = 100; }
+        if (state.metresPerDivision == 100) { scale = 250; }
+        state.metresPerDivision = scale;
+        plotMap(state); return;
     }
     if (buttonId == 2) { connectFromScreen(state); return; }
     if (state.session.locked) { return; }
@@ -493,7 +429,7 @@ fun main() {
     addButton(state.window, 8, "Get invitation");
     addButton(state.window, 6, "Synchronize map");
     addButton(state.window, 13, "Next 256 points");
-    addButton(state.window, 14, "Zoom map");
+    addButton(state.window, 14, "Масштаб");
     addButton(state.window, 12, "Next text page");
     addButton(state.window, 5, "Retry pending op");
     addTextInput(state.window, 17);
@@ -505,17 +441,23 @@ fun main() {
     addTextInput(state.window, 21);
     addTextInput(state.window, 22);
     addTextInput(state.window, 23);
-    addButton(state.window, 24, "Preview point");
+    addButton(state.window, 24, "Цель - Предпросмотр");
     addButton(state.window, 25, "Save point");
     addButton(state.window, 26, "Cancel preview");
     addButton(state.window, 27, "Next scenario");
     addButton(state.window, 28, "Process sample");
     addButton(state.window, 29, "Next result");
+    addButton(state.window, 30, "Источник позиции");
+    addTextInput(state.window, 31);
+    addTextInput(state.window, 32);
+    addButton(state.window, 33, "Применить");
     if (session.group == "") { session.notice = "Connect, then create or join a group."; }
     else { session.notice = "Connect to restore group #" + session.group + "."; }
+    plotMap(state);
     refreshView(state);
     bindAppState(state);
-    println("GM1 CLIENT READY");
+    if (!setAppTimer(1000).ok) { show(state, "Таймер недоступен"); }
+    println("GM2 CLIENT READY");
 }
 
 fun canEnterPoint(state: AppState): Bool {
@@ -551,50 +493,43 @@ fun preparePointPreview(state: AppState, x: Int, y: Int, azimuth: Int, distance:
     if (distance < 0 || distance > 1000000) {
         pointFormError(state, "Distance must be between 0 and 1000000 mm."); return false;
     }
-    val minX = parseInt(field(state.session.map, 7)); val minY = parseInt(field(state.session.map, 8));
-    val maxX = parseInt(field(state.session.map, 9)); val maxY = parseInt(field(state.session.map, 10));
-    if (!minX.ok || !minY.ok || !maxX.ok || !maxY.ok) {
-        pointFormError(state, "Map bounds are unavailable."); return false;
-    }
-    if (!supportedMapBounds(minX.value, minY.value, maxX.value, maxY.value)) {
-        pointFormError(state, "This map uses unsupported bounds."); return false;
-    }
-    if (x < minX.value || x > maxX.value || y < minY.value || y > maxY.value) {
-        pointFormError(state, "X and Y must lie within the map bounds."); return false;
+    if (x < -90000000 || x > 90000000 || y < -180000000 || y > 180000000) {
+        pointFormError(state, "Координаты вне диапазона WGS 84"); return false;
     }
     state.view.previewGroup = state.session.group;
     state.view.previewMap = state.session.map;
-    state.view.previewX = x; state.view.previewY = y;
+    state.view.previewLatitudeE6 = x; state.view.previewLongitudeE6 = y;
     state.view.previewAzimuth = azimuth; state.view.previewDistance = distance;
     state.view.previewCaptured = captured;
     plotMap(state);
     return hasPointPreview(state) && state.view.previewCaptured == captured &&
-        state.view.previewX == x && state.view.previewY == y;
+        state.view.previewLatitudeE6 == x && state.view.previewLongitudeE6 == y;
 }
 
 fun previewPointForm(state: AppState) {
     if (!canEnterPoint(state)) { return; }
-    val x = parseInt(input(state, 20));
-    val y = parseInt(input(state, 21));
+    val x = decimalE6(input(state, 20), 90000000);
+    val y = decimalE6(input(state, 21), 180000000);
     val azimuth = parseInt(input(state, 22));
     val distance = parseInt(input(state, 23));
-    if (!x.ok || !y.ok) { pointFormError(state, "Enter integer X and Y in millimeters."); return; }
+    if (!x.ok) { pointFormError(state, "Широта цели от -90 до 90, до 6 знаков"); return; }
+    if (!y.ok) { pointFormError(state, "Долгота цели от -180 до 180, до 6 знаков"); return; }
     if (!azimuth.ok) { pointFormError(state, "Enter an integer azimuth in cdeg."); return; }
     if (!distance.ok) { pointFormError(state, "Enter an integer distance in millimeters."); return; }
     clearPhotoResult(state);
     if (preparePointPreview(state, x.value, y.value, azimuth.value, distance.value, "")) {
-        show(state, "Preview: " + formatInt(x.value) + ", " + formatInt(y.value) + " mm\n" +
+        show(state, "Preview: " + degrees(x.value) + ", " + degrees(y.value) + "\n" +
             "Press Save point to submit.");
     }
 }
 
 fun manualFieldsMatchPreview(state: AppState): Bool {
-    val x = parseInt(input(state, 20));
-    val y = parseInt(input(state, 21));
+    val x = decimalE6(input(state, 20), 90000000);
+    val y = decimalE6(input(state, 21), 180000000);
     val azimuth = parseInt(input(state, 22));
     val distance = parseInt(input(state, 23));
     return x.ok && y.ok && azimuth.ok && distance.ok &&
-        x.value == state.view.previewX && y.value == state.view.previewY &&
+        x.value == state.view.previewLatitudeE6 && y.value == state.view.previewLongitudeE6 &&
         azimuth.value == state.view.previewAzimuth && distance.value == state.view.previewDistance;
 }
 
@@ -613,7 +548,7 @@ fun confirmPointForm(state: AppState) {
     }
     val group = state.session.group;
     val map = state.session.map;
-    val x = state.view.previewX; val y = state.view.previewY;
+    val x = state.view.previewLatitudeE6; val y = state.view.previewLongitudeE6;
     val azimuth = state.view.previewAzimuth; val distance = state.view.previewDistance;
     state.view.previewGroup = "";
     state.view.previewCaptured = "";
@@ -627,9 +562,9 @@ fun confirmPointForm(state: AppState) {
 // Keep the command entry point for the development viewer.
 fun addDetection(state: AppState, text: String) {
     if (!state.session.subscribed || state.session.closed || (count(text, " ") != 5 && count(text, " ") != 6)) {
-        show(state, "detect Xmm Ymm AZIMUTHcdeg DISTANCEmm [CAPTUREDms] (open group only)"); return;
+        show(state, "detect LATITUDE LONGITUDE AZIMUTH_CDEG DISTANCE_MM [CAPTURED_AT_MS] (open group only)"); return;
     }
-    val x = parseInt(getField(text, " ", 1).value); val y = parseInt(getField(text, " ", 2).value);
+    val x = decimalE6(getField(text, " ", 1).value, 90000000); val y = decimalE6(getField(text, " ", 2).value, 180000000);
     val azimuth = parseInt(getField(text, " ", 3).value); val distance = parseInt(getField(text, " ", 4).value);
     var captured = "";
     if (count(text, " ") == 6) { captured = getField(text, " ", 5).value; }
@@ -644,7 +579,7 @@ fun addDetection(state: AppState, text: String) {
     saveDetection(state.session, x.value, y.value, azimuth.value, distance.value, captured);
 }
 
-// As in the GM1 server, reserve the ticket within the first GVM quantum.
+// As in the GM2 server, reserve the ticket within the first GVM quantum.
 // Network, UI and file calls may yield, so the session has one writer at a time.
 fun waitTurn(state: AppState, ticket: Int) {
     while (state.currentTicket != ticket) { readText("client.conf"); }
@@ -657,6 +592,7 @@ fun onButtonClick(state: AppState, buttonId: Int) {
     handleButton(state, buttonId);
     refreshView(state);
     state.currentTicket = (ticket + 1) % 2147483647;
+    if (buttonId == 30) { pollPosition(state); }
 }
 
 fun onMessageReceived(state: AppState, connection: ConnectionRef, text: String) {
@@ -685,12 +621,28 @@ fun onConnectionClosed(state: AppState, connection: ConnectionRef, reason: Int) 
     state.currentTicket = (ticket + 1) % 2147483647;
 }
 
-// Integration entry point for the future periodic GVM timer.
-fun tickClient(state: AppState, nowMs: Int) {
+fun onAppTimer(state: AppState, nowMs: String) {
+    if (state.timerPending) { return; }
+    state.timerPending = true;
+    pollPosition(state);
+    val heading = getDeviceHeading();
     val ticket = state.nextTicket;
     state.nextTicket = (ticket + 1) % 2147483647;
     waitTurn(state, ticket);
-    tickSession(state.session, nowMs);
+    var direction = "";
+    if (heading.ok && heading.value >= 0 && heading.value < 36000) { direction = formatInt(heading.value); }
+    if (state.heading != direction) { state.heading = direction; plotMap(state); }
+    val time = parseInt(nowMs);
+    if (time.ok) { tickSession(state.session, time.value); }
+    else {
+        // Keep the session's wrapping Int clock after 24 days of uptime.
+        var next = state.session.lastTick;
+        if (next < 0) { next = 0; }
+        if (next > 2147482647) { next = next - 2147482648; }
+        else { next = next + 1000; }
+        tickSession(state.session, next);
+    }
     refreshView(state);
+    state.timerPending = false;
     state.currentTicket = (ticket + 1) % 2147483647;
 }

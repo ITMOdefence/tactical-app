@@ -6,8 +6,9 @@ exec > >(tee -a /var/log/tactical-build.log) 2>&1
 trap 'echo FAILED > /opt/tactical/status; echo "Build failed: /var/log/tactical-build.log" > /dev/tty1' ERR
 [ "$(uname -m)" = x86_64 ]
 echo BUILDING > status
+python3 app/tools/punos/patch-dashboard.py GVM
 make -C GVM PUNOS_REPOSITORY=/opt/tactical/PUNos DEATHBOOBS_DIR=/opt/tactical/DeathBoobs -j2 all
-# The graphical services use a separate PUNos tree; the production GVM remains unmodified.
+# The graphical services use a separate PUNos tree.
 python3 app/tools/utm/patch_display.py /opt/tactical/PUNos
 for service in displayserv compositorserv windowserv; do
     make -C "PUNos/System/SystemServices/$service" all
