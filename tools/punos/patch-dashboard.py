@@ -36,5 +36,50 @@ static bool tactical_dashboard(const IoWindow *w)
 else:
     s=s.replace('u64 step = dashboard ? 44 : 56;', 'u64 step = dashboard ? 38 : 56;')
     s=s.replace('u32 row_height = dashboard ? 40 : 48;', 'u32 row_height = dashboard ? 34 : 48;')
+if 'TACTICAL_GROUP_GRID' not in s:
+    old='''    bool fits = left + right + 48 <= w->configure.width &&
+        top + count * step + bottom <= w->configure.height;'''
+    assert s.count(old)==1
+    s=s.replace(old,'''    /* TACTICAL_GROUP_GRID: seven full-width access controls, then group and map actions. */
+    usize rows = count;
+    if (dashboard && count > 7) {
+        rows = 8 + (count - 7 + 1) / 2;
+        if (rows < 14) rows = 14;
+    }
+    bool fits = left + right + 48 <= w->configure.width &&
+        top + rows * step + bottom <= w->configure.height;''',1)
+    old='''    for (usize n = 0; n < w->widgetCount; ++n) {
+        w->widgets[n].rect = (GuiRect){(i32)left, (i32)(top + n * step),
+            left + right < w->configure.width ? (u32)(w->configure.width - left - right) : 0, row_height};
+    }'''
+    assert s.count(old)==1
+    s=s.replace(old,'''    u32 width = left + right < w->configure.width ? (u32)(w->configure.width - left - right) : 0;
+    usize map_cell = 6;
+    for (usize n = 0; n < w->widgetCount; ++n) {
+        IoWidget *widget = &w->widgets[n];
+        usize row = n;
+        u64 x = left;
+        u32 cell_width = width;
+        if (dashboard && n >= 7) {
+            if (widget->id == 17) {
+                row = 7; /* Group name or invitation ID. */
+            } else {
+                usize cell;
+                switch (widget->id) {
+                case 7: cell = 0; break; /* Members */
+                case 8: cell = 1; break; /* Get invitation */
+                case 18: cell = 2; break; /* Rename */
+                case 19: cell = 3; break; /* Revoke */
+                case 9: cell = 4; break; /* Leave */
+                case 10: cell = 5; break; /* Close */
+                default: cell = map_cell++; break;
+                }
+                row = 8 + cell / 2;
+                cell_width = width > 8 ? (width - 8) / 2 : 0;
+                x += (cell % 2) * (cell_width + 8);
+            }
+        }
+        widget->rect = (GuiRect){(i32)x, (i32)(top + row * step), cell_width, row_height};
+    }''',1)
 if s != original:
     p.write_text(s)

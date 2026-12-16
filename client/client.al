@@ -7,6 +7,7 @@ class ClientView {
     var zoomPoints: Bool = false;
     var connecting: Bool = false;
     var restoringGroup: String = "";
+    var showingMembers: Bool = false;
 
     constructor() {}
 }
@@ -39,10 +40,11 @@ fun displayPage(state: AppState) {
     val total = count(state.view.output, "\n");
     if (state.view.page * 3 >= total) { state.view.page = 0; }
     var end = state.view.page * 3 + 3; if (end > total) { end = total; }
-    setText(state.window, slice(state.view.output, "\n", state.view.page * 3, end) + "\nPage " + formatInt(state.view.page + 1) + " / " + formatInt((total + 2) / 3) +
+    setText(state.window, groupActionSummary(state) + slice(state.view.output, "\n", state.view.page * 3, end) + "\nPage " + formatInt(state.view.page + 1) + " / " + formatInt((total + 2) / 3) +
         " | " + state.view.plotNote);
 }
 fun show(state: AppState, message: String) {
+    state.view.showingMembers = false;
     state.view.output = message + "\nGroup: " + state.group + " " + state.title +
         "\nPoints: " + formatInt(count(state.points, "\n"));
     state.view.page = 0; displayPage(state);
@@ -86,6 +88,12 @@ fun showRequestError(state: AppState, command: String, code: String, outcome: St
     if (command == "HELLO") { action = "Sign-in"; }
     if (command == "CREATE_GROUP") { action = "Create group"; }
     if (command == "JOIN_GROUP") { action = "Join group"; }
+    if (command == "GET_MEMBERS") { action = "Load members"; }
+    if (command == "CREATE_INVITE") { action = "Get invitation"; }
+    if (command == "REVOKE_INVITE") { action = "Revoke invitation"; }
+    if (command == "UPDATE_GROUP") { action = "Rename group"; }
+    if (command == "LEAVE_GROUP") { action = "Leave group"; }
+    if (command == "CLOSE_GROUP") { action = "Close group"; }
     if (command == "OPEN_GROUP") {
         action = "Open group";
         if (state.view.restoringGroup == state.group) { action = "Restore last group"; }
@@ -97,7 +105,7 @@ fun showRequestError(state: AppState, command: String, code: String, outcome: St
     }
     var text = action + " failed\n" + accessErrorReason(code);
     if (outcome == "NOT_SAVED") { text = text + "\nUse 'discard' to edit and submit again."; }
-    if (outcome == "UNKNOWN") { text = text + "\nUse Retry pending operation."; }
+    if (outcome == "UNKNOWN") { text = text + "\nUse Retry pending op."; }
     show(state, text);
 }
 
@@ -111,20 +119,62 @@ fun submitGroupForm(state: AppState, text: String, join: Bool) {
     else { createGroup(state, text); }
 }
 
+fun groupActionSummary(state: AppState): String {
+    if (!state.ready) { return ""; }
+    if (state.closed) { return "Map is read only\n"; }
+    val role = currentGroupRole(state);
+    if (role == "1") { return "Owner | Invitations, rename, close\nGroup field: name or invitation ID\n"; }
+    if (role == "2") { return "Member | Leave group\n"; }
+    return "Group actions | Waiting for role\n";
+}
+
+fun memberRoleName(role: String): String {
+    if (role == "1") { return "Owner"; }
+    if (role == "2") { return "Member"; }
+    return "Unknown role";
+}
+
 fun showMembers(state: AppState) {
-    var text = "Members:"; var i = 0;
-    while (i < count(state.members, "\n")) {
+    var text = "Members:"; var i = 0; var shown = 0;
+    val total = count(state.members, "\n");
+    while (i < total) {
         val member = row(state.members, i);
-        if (field(member, 4) == "") { text = text + "\n" + field(member, 1) + " (role " + field(member, 2) + ")"; }
+        if (field(member, 4) == "") {
+            text = text + "\n" + field(member, 1) + " - " + memberRoleName(field(member, 2));
+            if (field(member, 0) == state.participantId) { text = text + " (you)"; }
+            shown = shown + 1;
+        }
         i = i + 1;
     }
+    if (shown == 0) { text = text + "\nNo active members."; }
     show(state, text);
+    state.view.showingMembers = true;
+}
+
+fun openMembers(state: AppState) {
+    if (!state.authenticated || !state.ready) { show(state, "Open a group first."); return; }
+    if (state.active != "" && state.active != "GET_MEMBERS") {
+        show(state, "Wait for the current request."); return;
+    }
+    if (state.members != "") { showMembers(state); }
+    else { show(state, "Loading members..."); state.view.showingMembers = true; }
+    if (state.active == "") { requestMembers(state); }
+}
+
+fun refreshMembersView(state: AppState) {
+    if (state.view.showingMembers) { showMembers(state); }
+    else { displayPage(state); }
+}
+
+fun showInvitation(state: AppState, id: String, invite: String) {
+    show(state, "Invitation ID: " + id + "\n" + invite);
 }
 
 // Rendering requires a deployment-specific physical-mm -> pixel calibration.
 // Until a matching passport is supplied, show the authoritative coordinates as text.
 fun render(state: AppState) {
     plotMap(state);
+    if (state.view.showingMembers && state.ready && !state.closed) { showMembers(state); return; }
     var text = "Map " + field(state.map, 0) + " / " + field(state.map, 1);
     if (state.closed) { text = text + " (read only)"; }
     var i = 0; val total = count(state.points, "\n");
@@ -190,6 +240,7 @@ fun plotMap(state: AppState) {
 
 fun resetMapPage(state: AppState) {
     state.view.plotPage = 0;
+    state.view.showingMembers = false;
     plotMap(state);
 }
 
@@ -197,9 +248,12 @@ fun onButtonClick(state: AppState, buttonId: Int) {
     if (state.editing || state.view.connecting) { return; }
     if (buttonId == 12) { state.view.page = state.view.page + 1; displayPage(state); return; }
     if (buttonId == 13) {
+        state.view.showingMembers = false;
         state.view.plotPage = state.view.plotPage + 1; render(state); return;
     }
-    if (buttonId == 14) { state.view.zoomPoints = !state.view.zoomPoints; render(state); return; }
+    if (buttonId == 14) {
+        state.view.showingMembers = false; state.view.zoomPoints = !state.view.zoomPoints; render(state); return;
+    }
     if (buttonId == 2) { connectFromScreen(state); return; }
     if (state.locked) { return; }
     if (buttonId == 11) {
@@ -214,20 +268,8 @@ fun onButtonClick(state: AppState, buttonId: Int) {
             return;
         }
         if (action.value == "detect") { addDetection(state, text); return; }
-        if (action.value == "rename" && state.ready) {
-            val name = slice(text, " ", 1, count(text, " "));
-            if (name != "" && validateField(name, 128).ok) {
-                renameGroup(state, name);
-            }
-            return;
-        }
-        if (action.value == "revoke" && state.ready) {
-            val id = getField(text, " ", 1);
-            if (id.ok && compareUnsigned(id.value, "0").ok && compareUnsigned(id.value, "0").value > 0) {
-                revokeInvite(state, id.value);
-            }
-            return;
-        }
+        if (action.value == "rename") { renameGroup(state, slice(text, " ", 1, count(text, " "))); return; }
+        if (action.value == "revoke") { revokeInvite(state, slice(text, " ", 1, count(text, " "))); return; }
         if (action.value == "members") { onButtonClick(state, 7); return; }
         if (action.value == "invite") { onButtonClick(state, 8); return; }
         if (action.value == "leave") { onButtonClick(state, 9); return; }
@@ -248,10 +290,12 @@ fun onButtonClick(state: AppState, buttonId: Int) {
     if (buttonId == 4) { submitGroupForm(state, input(state, 16), true); return; }
     if (buttonId == 5) { retryPendingOperation(state); return; }
     if (buttonId == 6) { synchronizeGroup(state); return; }
-    if (buttonId == 7) { runGroupCommand(state, "GET_MEMBERS"); }
+    if (buttonId == 7) { openMembers(state); }
     if (buttonId == 8) { runGroupCommand(state, "CREATE_INVITE"); }
     if (buttonId == 9) { runGroupCommand(state, "LEAVE_GROUP"); }
     if (buttonId == 10) { runGroupCommand(state, "CLOSE_GROUP"); }
+    if (buttonId == 18) { renameGroup(state, input(state, 17)); }
+    if (buttonId == 19) { revokeInvite(state, input(state, 17)); }
 }
 
 fun main() {
@@ -278,10 +322,15 @@ fun main() {
     addButton(state.window, 7, "Members");
     addButton(state.window, 8, "Get invitation");
     addButton(state.window, 6, "Synchronize map");
-    addButton(state.window, 13, "Map / next 256 points");
-    addButton(state.window, 14, "Zoom: bounds / points");
+    addButton(state.window, 13, "Next 256 points");
+    addButton(state.window, 14, "Zoom map");
     addButton(state.window, 12, "Next text page");
-    addButton(state.window, 5, "Retry pending operation");
+    addButton(state.window, 5, "Retry pending op");
+    addTextInput(state.window, 17);
+    addButton(state.window, 18, "Rename group");
+    addButton(state.window, 19, "Revoke invite");
+    addButton(state.window, 9, "Leave group");
+    addButton(state.window, 10, "Close group");
     plotMap(state);
     if (state.locked) { show(state, "Journal unreadable or identity changed. Sending blocked."); }
     else {

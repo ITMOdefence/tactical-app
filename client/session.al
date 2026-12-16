@@ -5,6 +5,7 @@ class AppState {
     val config: String;
     var connection: Int = 0;
     var authenticated: Bool = false;
+    var participantId: String = "";
     var ready: Bool = false;
     var closed: Bool = false;
     var group: String = "";
@@ -21,6 +22,7 @@ class AppState {
     var snapshot: String = "";
     var staged: String = "";
     var members: String = "";
+    var needMembers: Bool = false;
     var needSync: Bool = false;
     var locked: Bool = false;
     var editing: Bool = false;
@@ -137,6 +139,7 @@ fun persist(state: AppState): Bool {
 fun disconnect(state: AppState) {
     val key = state.connection;
     state.connection = 0; state.authenticated = false; state.ready = false;
+    state.participantId = ""; clearMembers(state);
     state.active = ""; state.activeId = ""; state.snapshot = ""; state.staged = "";
     if (key > 0) {
         val c = connectionByKey(key); if (c.ok) { closeConnection(c.value); }
@@ -166,8 +169,9 @@ fun pump(state: AppState) {
         state.needSync = false; send(state, command, state.group); return;
     }
     if (state.pending != "") {
-        send(state, row(state.pending, 0), row(state.pending, 1));
+        send(state, row(state.pending, 0), row(state.pending, 1)); return;
     }
+    if (state.ready && state.needMembers) { requestMembers(state); }
 }
 fun mutate(state: AppState, command: String, prefix: String, suffix: String): Bool {
     if (!state.authenticated || state.active != "" || state.pending != "" || state.locked) {
@@ -207,7 +211,8 @@ fun protocolError(state: AppState) {
 }
 
 fun selectGroup(state: AppState, group: String) {
-    state.group = group; state.ready = false; state.points = ""; resetMapPage(state);
+    state.group = group; state.ready = false; state.points = "";
+    clearMembers(state); resetMapPage(state);
     state.editing = true; persist(state); state.editing = false; pump(state);
 }
 
@@ -242,10 +247,17 @@ fun joinGroup(state: AppState, invite: String) {
 }
 
 fun renameGroup(state: AppState, name: String) {
+    if (!allowGroupAction(state, "UPDATE_GROUP")) { return; }
+    if (name == "" || !validateField(name, 128).ok) {
+        show(state, "Enter a new group name (up to 128 bytes)."); return;
+    }
     mutate(state, "UPDATE_GROUP", state.group + "\t", "\t" + state.stateVersion + "\t" + name);
 }
 
 fun revokeInvite(state: AppState, id: String) {
+    if (!allowGroupAction(state, "REVOKE_INVITE")) { return; }
+    val valid = compareUnsigned(id, "0");
+    if (!valid.ok || valid.value <= 0) { show(state, "Enter the invitation ID."); return; }
     timedMutation(state, "REVOKE_INVITE", "\t" + id);
 }
 
@@ -266,13 +278,44 @@ fun synchronizeGroup(state: AppState) {
     pump(state);
 }
 
+fun clearMembers(state: AppState) {
+    state.members = "";
+    state.needMembers = false;
+}
+
+fun currentGroupRole(state: AppState): String {
+    if (!state.authenticated || !state.ready || state.participantId == "") { return ""; }
+    val member = find(state.members, state.participantId);
+    if (field(member, 4) != "") { return ""; }
+    return field(member, 2);
+}
+
+fun allowGroupAction(state: AppState, command: String): Bool {
+    if (!state.authenticated || !state.ready) { show(state, "Open a group first."); return false; }
+    if (state.active != "" || state.editing) { show(state, "Wait for the current request."); return false; }
+    if (state.locked) { show(state, "Journal unavailable. Restart to recover."); return false; }
+    if (state.closed) { show(state, "Group is closed. Map is read only."); return false; }
+    val role = currentGroupRole(state);
+    if (role == "") { show(state, "Role unavailable. Open Members to reload."); return false; }
+    if (command == "LEAVE_GROUP") {
+        if (role == "2") { return true; }
+        show(state, "The owner can close the group."); return false;
+    }
+    if (role == "1") { return true; }
+    show(state, "This action is available to the group owner."); return false;
+}
+
+fun requestMembers(state: AppState) {
+    state.needMembers = false;
+    send(state, "GET_MEMBERS", state.group);
+}
+
 fun runGroupCommand(state: AppState, command: String) {
-    if (!state.ready || state.active != "") { show(state, "Open a group and wait for the reply."); return; }
-    if (command == "GET_MEMBERS") { send(state, command, state.group); }
-    else { timedMutation(state, command, ""); }
+    if (allowGroupAction(state, command)) { timedMutation(state, command, ""); }
 }
 
 fun saveDetection(state: AppState, x: Int, y: Int, azimuth: Int, distance: Int, captured: String) {
+    if (!state.ready || state.closed) { show(state, "An open, writable group is required."); return; }
     if (x < -1000000 || x > 1000000 || y < -1000000 || y > 1000000 ||
         azimuth < 0 || azimuth > 35999 || distance < 0 || distance > 1000000) {
         show(state, "Measurement out of range."); return;
@@ -298,6 +341,7 @@ fun stream(state: AppState, body: String) {
         val command = state.active;
         state.snapshot = ""; state.staged = ""; state.active = "";
         if (command == "OPEN_GROUP") { showRequestError(state, command, field(header, 3), "NA"); return; }
+        if (command == "GET_MEMBERS") { showRequestError(state, command, field(header, 3), "NA"); return; }
         show(state, "Stream aborted. Press Synchronize."); return;
     }
     if (phase == "BEGIN") {
@@ -325,9 +369,13 @@ fun stream(state: AppState, body: String) {
         return;
     }
     if (phase != "END" || count(header, "\t") != 4 || count(body, "\n") != 1) { protocolError(state); return; }
-    if (state.active == "GET_MEMBERS") {
+    val opened = state.active == "OPEN_GROUP";
+    val listed = state.active == "GET_MEMBERS";
+    if (listed) {
+        val version = compareUnsigned(field(header, 3), state.stateVersion);
+        if (field(header, 3) != field(state.snapshot, 3) || !version.ok) { protocolError(state); return; }
+        if (version.value > 0) { state.stateVersion = field(header, 3); }
         state.members = state.staged;
-        showMembers(state);
     } else {
         if (field(header, 3) != field(state.snapshot, 5)) { protocolError(state); return; }
         state.points = state.staged; state.version = field(state.snapshot, 5);
@@ -335,28 +383,40 @@ fun stream(state: AppState, body: String) {
         state.title = field(state.snapshot, 7); state.map = slice(state.snapshot, "\t", 8, 21);
         state.ready = true; render(state);
     }
-    val opened = state.active == "OPEN_GROUP";
     state.snapshot = ""; state.staged = ""; state.active = "";
+    if (!listed) { state.needMembers = true; }
     if (opened) { showGroupOpened(state); }
+    if (listed) {
+        refreshMembersView(state);
+        if (state.pending != "") { return; }
+    }
     pump(state);
 }
 fun event(state: AppState, command: String, body: String) {
     if (field(body, 0) != state.group) { return; }
     if (command == "GROUP_ACCESS_ENDED") {
-        state.group = ""; state.ready = false; state.points = ""; persist(state);
+        state.group = ""; state.title = ""; state.ready = false; state.points = "";
+        clearMembers(state); persist(state);
         plotMap(state);
         show(state, "Group access ended."); return;
     }
     if (command == "RESYNC_REQUIRED" || command == "MAP_RESET") {
         state.needSync = true; pump(state); return;
     }
-    if (command == "GROUP_CLOSED") { state.closed = true; render(state); return; }
+    if (command == "GROUP_CLOSED") {
+        if (!state.closed) { state.closed = true; show(state, "Group closed."); }
+        return;
+    }
     if (command == "GROUP_CHANGED" || command == "MEMBERS_CHANGED") {
         val newer = compareUnsigned(field(body, 1), state.stateVersion);
         if (!newer.ok) { protocolError(state); return; }
         if (newer.value > 0) {
             state.stateVersion = field(body, 1);
             if (command == "GROUP_CHANGED") { state.title = field(body, 2); render(state); }
+            if (command == "MEMBERS_CHANGED") {
+                state.needMembers = true;
+                if (state.pending == "") { pump(state); }
+            }
         }
         return;
     }
@@ -389,8 +449,10 @@ fun onMessageReceived(state: AppState, connection: ConnectionRef, text: String) 
     val command = state.active;
     if (field(header, 4) == "ERR") {
         state.active = ""; state.snapshot = ""; state.staged = "";
-        state.rejected = field(body, 1) == "NOT_SAVED";
-        state.failedCommand = command;
+        if (command != "GET_MEMBERS") {
+            state.rejected = field(body, 1) == "NOT_SAVED";
+            state.failedCommand = command;
+        }
         // Keep exact command even for a definite rejection; explicit discard is required.
         showRequestError(state, command, field(body, 0), field(body, 1));
         return;
@@ -402,6 +464,7 @@ fun onMessageReceived(state: AppState, connection: ConnectionRef, text: String) 
     state.active = "";
     if (command == "HELLO") {
         if (count(body, "\t") != 4 || field(body, 2) != "GM1") { protocolError(state); return; }
+        state.participantId = field(body, 0);
         state.authenticated = true; showSignedIn(state, field(body, 3)); pump(state); return;
     }
     if (state.pending != "" && row(state.pending, 0) == command) {
@@ -416,14 +479,27 @@ fun onMessageReceived(state: AppState, connection: ConnectionRef, text: String) 
         if (command == "CREATE_GROUP") { opIndex = 0; }
         if (field(body, 1) != field(savedBody, opIndex)) { protocolError(state); return; }
         if (command == "CREATE_GROUP" || command == "JOIN_GROUP") {
-            state.group = field(body, 0); state.ready = false; state.points = ""; resetMapPage(state);
+            state.group = field(body, 0); state.ready = false; state.points = "";
+            clearMembers(state); resetMapPage(state);
         }
-        if (command == "LEAVE_GROUP") { state.group = ""; state.ready = false; state.points = ""; plotMap(state); }
+        if (command == "LEAVE_GROUP") {
+            state.group = ""; state.title = ""; state.ready = false; state.points = "";
+            clearMembers(state); plotMap(state);
+        }
+        val closed = command == "CLOSE_GROUP" && field(body, 0) == state.group;
+        if (closed) { state.closed = true; }
         state.editing = true;
         state.pending = ""; if (!persist(state)) { state.editing = false; return; }
         state.editing = false;
-        if (command == "CREATE_INVITE") { show(state, field(body, 6)); }
-        else { show(state, "Saved: " + command); }
+        if (command == "CREATE_INVITE") { showInvitation(state, field(body, 2), field(body, 6)); }
+        else {
+            var message = "Saved: " + command;
+            if (closed) { message = "Group closed."; }
+            if (command == "UPDATE_GROUP") { message = "Group renamed."; }
+            if (command == "REVOKE_INVITE") { message = "Revoked invitation #" + field(body, 2) + "."; }
+            if (command == "LEAVE_GROUP") { message = "Left the group."; }
+            show(state, message);
+        }
         pump(state);
     }
 }
