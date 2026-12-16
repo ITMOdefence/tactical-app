@@ -149,9 +149,12 @@ fun send(state: AppState, command: String, body: String): Bool {
         disconnect(state); show(state, "Connection request limit. Reconnect."); return false;
     }
     val c = connectionByKey(state.connection);
-    if (!c.ok) { disconnect(state); return false; }
+    if (!c.ok) {
+        disconnect(state); show(state, "Connection no longer available. Reconnect."); return false;
+    }
     state.request = state.request + 1;
     state.activeId = formatInt(state.request); state.active = command;
+    showAccessProgress(state);
     val result = sendText(c.value, "GM1\tREQ\t" + state.activeId + "\t" + command + "\n" + body);
     if (!result.ok) { disconnect(state); show(state, "Connection lost. Pending operation retained."); return false; }
     return true;
@@ -190,7 +193,9 @@ fun connectServer(state: AppState) {
     disconnect(state);
     val port = number(setting(state, "port"));
     if (port < 1 || port > 65535) { show(state, "Invalid port in client.conf."); return; }
-    val opened = connect(setting(state, "address"), port);
+    val address = setting(state, "address");
+    show(state, "Connecting to " + address + ":" + formatInt(port) + "...");
+    val opened = connect(address, port);
     if (!opened.ok) { show(state, "Connection failed: " + opened.errorMessage); return; }
     val key = connectionKey(opened.value);
     if (!key.ok) { closeConnection(opened.value); show(state, "Connection resource error."); return; }
@@ -207,22 +212,32 @@ fun selectGroup(state: AppState, group: String) {
 }
 
 fun createGroup(state: AppState, text: String) {
+    if (text == "" || !validateField(text, 128).ok) {
+        show(state, "Enter a valid group name (up to 128 bytes)."); return;
+    }
+    val map = setting(state, "map");
+    if (count(map, "\t") != 13) { show(state, "Check the map settings in client.conf."); return; }
     val time = unixTimeMs();
-    if (!time.ok || !validateField(text, 128).ok || text == "" || count(setting(state, "map"), "\t") != 13) { show(state, "Enter a group name in the field."); return; }
-    mutate(state, "CREATE_GROUP", "", "\t" + time.value + "\t" + text + "\t" + setting(state, "map"));
+    if (!time.ok) { show(state, "Device time unavailable."); return; }
+    mutate(state, "CREATE_GROUP", "", "\t" + time.value + "\t" + text + "\t" + map);
 }
 
 fun joinGroup(state: AppState, invite: String) {
-    if (count(invite, ":") != 5 || field(find(state.config, "address"), 1) != getField(invite, ":", 1).value) {
-        show(state, "Invitation must match the configured server."); return;
+    if (count(invite, ":") != 5 || getField(invite, ":", 0).value != "gonmap1") {
+        show(state, "Enter the complete gonmap1: invitation."); return;
+    }
+    if (getField(invite, ":", 1).value != setting(state, "address") ||
+        getField(invite, ":", 2).value != setting(state, "port")) {
+        show(state, "This invitation belongs to a different server."); return;
     }
     val group = getField(invite, ":", 3); val code = getField(invite, ":", 4);
-    val time = unixTimeMs();
-    if (!time.ok || !group.ok || !code.ok || getField(invite, ":", 0).value != "gonmap1" ||
-        getField(invite, ":", 2).value != setting(state, "port") || !compareUnsigned(group.value, "1").ok ||
+    if (!group.ok || !code.ok || !compareUnsigned(group.value, "1").ok ||
+        compareUnsigned(group.value, "1").value < 0 ||
         !validateHex(code.value, 32).ok || utf8Size(code.value).value != 64) {
         show(state, "Invalid invitation."); return;
     }
+    val time = unixTimeMs();
+    if (!time.ok) { show(state, "Device time unavailable."); return; }
     mutate(state, "JOIN_GROUP", group.value + "\t", "\t" + time.value + "\t" + code.value);
 }
 
@@ -280,7 +295,9 @@ fun stream(state: AppState, body: String) {
         protocolError(state); return;
     }
     if (phase == "ABORT") {
+        val command = state.active;
         state.snapshot = ""; state.staged = ""; state.active = "";
+        if (command == "OPEN_GROUP") { showRequestError(state, command, field(header, 3), "NA"); return; }
         show(state, "Stream aborted. Press Synchronize."); return;
     }
     if (phase == "BEGIN") {
@@ -318,7 +335,10 @@ fun stream(state: AppState, body: String) {
         state.title = field(state.snapshot, 7); state.map = slice(state.snapshot, "\t", 8, 21);
         state.ready = true; render(state);
     }
-    state.snapshot = ""; state.staged = ""; state.active = ""; pump(state);
+    val opened = state.active == "OPEN_GROUP";
+    state.snapshot = ""; state.staged = ""; state.active = "";
+    if (opened) { showGroupOpened(state); }
+    pump(state);
 }
 fun event(state: AppState, command: String, body: String) {
     if (field(body, 0) != state.group) { return; }
@@ -372,7 +392,7 @@ fun onMessageReceived(state: AppState, connection: ConnectionRef, text: String) 
         state.rejected = field(body, 1) == "NOT_SAVED";
         state.failedCommand = command;
         // Keep exact command even for a definite rejection; explicit discard is required.
-        show(state, field(body, 0) + " / " + field(body, 1) + ". Retry; discard is allowed only after NOT_SAVED.");
+        showRequestError(state, command, field(body, 0), field(body, 1));
         return;
     }
     if (field(header, 4) != "OK") { protocolError(state); return; }
@@ -382,7 +402,7 @@ fun onMessageReceived(state: AppState, connection: ConnectionRef, text: String) 
     state.active = "";
     if (command == "HELLO") {
         if (count(body, "\t") != 4 || field(body, 2) != "GM1") { protocolError(state); return; }
-        state.authenticated = true; show(state, "Connected. Server time: " + field(body, 3)); pump(state); return;
+        state.authenticated = true; showSignedIn(state, field(body, 3)); pump(state); return;
     }
     if (state.pending != "" && row(state.pending, 0) == command) {
         var expected = 0;

@@ -79,8 +79,9 @@ bc, bison, flex, libelf-dev, libssl-dev, curl, xz-utils, cpio, e2fsprogs.
 1. Получить чистые исходники закреплённого PUNos и GVM.
 2. `bash tools/punos/build-kernel.sh /path/to/PUNos` — проверка SHA256 upstream
    ядра и сборка собственного UTM-профиля. Ядро Linux — штатная основа PUNos.
-3. Собрать GVM с закреплёнными PUNos/DeathBoobs; при необходимости выполнить
-   `python3 tools/punos/patch-font.py /path/to/GVM` до сборки.
+3. До сборки GVM с закреплёнными PUNos/DeathBoobs применить
+   `python3 tools/punos/patch-font.py /path/to/GVM`, затем
+   `python3 tools/punos/patch-dashboard.py /path/to/GVM`.
 4. `bash tools/punos/build-userspace.sh /path/to/PUNos /path/to/GVM`.
    Текущий сценарий берёт ALBC из `/opt/tactical/app/{client,server}/build/`;
    эти модули предварительно компилируются согласованным Gon-On.

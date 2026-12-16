@@ -5,14 +5,37 @@ class ClientView {
     var plotPage: Int = 0;
     var plotNote: String = "";
     var zoomPoints: Bool = false;
+    var connecting: Bool = false;
+    var restoringGroup: String = "";
 
     constructor() {}
 }
 
-fun input(state: AppState): String {
-    val value = getText(state.window, 1); if (value.ok) { return value.value; } return "";
+fun input(state: AppState, id: Int): String {
+    val value = getText(state.window, id); if (value.ok) { return value.value; } return "";
 }
+
+fun accessProgress(state: AppState): String {
+    if (state.active == "HELLO") { return "Connected to server. Waiting for sign-in."; }
+    if (state.active == "CREATE_GROUP") { return "Creating group. Waiting for server."; }
+    if (state.active == "JOIN_GROUP") { return "Joining group. Waiting for server."; }
+    if (state.active == "OPEN_GROUP") {
+        if (state.group == state.view.restoringGroup) { return "Restoring last group #" + state.group + "..."; }
+        return "Opening group #" + state.group + "...";
+    }
+    return "";
+}
+
+fun showAccessProgress(state: AppState) {
+    if (accessProgress(state) != "") { displayPage(state); }
+}
+
 fun displayPage(state: AppState) {
+    val progress = accessProgress(state);
+    if (progress != "") {
+        setText(state.window, progress);
+        return;
+    }
     val total = count(state.view.output, "\n");
     if (state.view.page * 3 >= total) { state.view.page = 0; }
     var end = state.view.page * 3 + 3; if (end > total) { end = total; }
@@ -23,6 +46,69 @@ fun show(state: AppState, message: String) {
     state.view.output = message + "\nGroup: " + state.group + " " + state.title +
         "\nPoints: " + formatInt(count(state.points, "\n"));
     state.view.page = 0; displayPage(state);
+}
+
+fun connectFromScreen(state: AppState) {
+    if (state.locked) { return; }
+    state.view.connecting = true;
+    state.view.restoringGroup = "";
+    connectServer(state);
+    state.view.connecting = false;
+}
+
+fun showSignedIn(state: AppState, serverTime: String) {
+    state.view.restoringGroup = state.group;
+    show(state, "Signed in. Server time: " + serverTime);
+}
+
+fun showGroupOpened(state: AppState) {
+    if (state.view.restoringGroup == state.group) {
+        state.view.output = "Restored last group #" + state.group + "\n" + state.view.output;
+    }
+    state.view.restoringGroup = "";
+    displayPage(state);
+}
+
+fun accessErrorReason(code: String): String {
+    if (code == "unauthenticated") { return "Server rejected this client's credentials."; }
+    if (code == "invalid_invite") { return "Invitation is invalid or was revoked."; }
+    if (code == "membership_inactive" || code == "forbidden") { return "You no longer have access to this group."; }
+    if (code == "group_not_found") { return "Group was not found."; }
+    if (code == "group_closed") { return "Group is closed."; }
+    if (code == "server_busy") { return "Server is busy. Try again shortly."; }
+    if (code == "storage_error") { return "Server could not access its storage."; }
+    if (code == "invalid_time") { return "Check the device clock."; }
+    return "Server rejected the request (" + code + ").";
+}
+
+fun showRequestError(state: AppState, command: String, code: String, outcome: String) {
+    var action = "";
+    if (command == "HELLO") { action = "Sign-in"; }
+    if (command == "CREATE_GROUP") { action = "Create group"; }
+    if (command == "JOIN_GROUP") { action = "Join group"; }
+    if (command == "OPEN_GROUP") {
+        action = "Open group";
+        if (state.view.restoringGroup == state.group) { action = "Restore last group"; }
+        state.view.restoringGroup = "";
+    }
+    if (action == "") {
+        show(state, code + " / " + outcome + ". Retry; discard is allowed only after NOT_SAVED.");
+        return;
+    }
+    var text = action + " failed\n" + accessErrorReason(code);
+    if (outcome == "NOT_SAVED") { text = text + "\nUse 'discard' to edit and submit again."; }
+    if (outcome == "UNKNOWN") { text = text + "\nUse Retry pending operation."; }
+    show(state, text);
+}
+
+fun submitGroupForm(state: AppState, text: String, join: Bool) {
+    if (state.active != "") {
+        if (accessProgress(state) == "") { show(state, "Wait for the current request to finish."); }
+        return;
+    }
+    if (!state.authenticated) { show(state, "Connect to the server first."); return; }
+    if (join) { joinGroup(state, text); }
+    else { createGroup(state, text); }
 }
 
 fun showMembers(state: AppState) {
@@ -108,16 +194,16 @@ fun resetMapPage(state: AppState) {
 }
 
 fun onButtonClick(state: AppState, buttonId: Int) {
-    if (state.editing) { return; }
+    if (state.editing || state.view.connecting) { return; }
     if (buttonId == 12) { state.view.page = state.view.page + 1; displayPage(state); return; }
     if (buttonId == 13) {
         state.view.plotPage = state.view.plotPage + 1; render(state); return;
     }
     if (buttonId == 14) { state.view.zoomPoints = !state.view.zoomPoints; render(state); return; }
-    if (buttonId == 2) { connectServer(state); return; }
+    if (buttonId == 2) { connectFromScreen(state); return; }
     if (state.locked) { return; }
     if (buttonId == 11) {
-        val text = input(state); val action = getField(text, " ", 0);
+        val text = input(state, 1); val action = getField(text, " ", 0);
         if (!action.ok) { return; }
         if (action.value == "next") { state.view.page = state.view.page + 1; displayPage(state); return; }
         if (action.value == "open" && state.pending == "" && state.active == "") {
@@ -149,16 +235,17 @@ fun onButtonClick(state: AppState, buttonId: Int) {
         if (action.value == "discard" && state.rejected && state.active == "") {
             discardRejectedOperation(state); return;
         }
-        if (action.value == "create") { createGroup(state, slice(text, " ", 1, count(text, " "))); return; }
+        if (action.value == "retry") { retryPendingOperation(state); return; }
+        if (action.value == "create") {
+            submitGroupForm(state, slice(text, " ", 1, count(text, " ")), false); return;
+        }
         if (getField(text, ":", 0).ok && getField(text, ":", 0).value == "gonmap1") {
-            onButtonClick(state, 4); return;
+            submitGroupForm(state, text, true); return;
         }
         show(state, "Commands: create NAME | gonmap1:... | members | invite | leave | close | discard"); return;
     }
-    if (buttonId == 3) {
-        createGroup(state, input(state)); return;
-    }
-    if (buttonId == 4) { joinGroup(state, input(state)); return; }
+    if (buttonId == 3) { submitGroupForm(state, input(state, 15), false); return; }
+    if (buttonId == 4) { submitGroupForm(state, input(state, 16), true); return; }
     if (buttonId == 5) { retryPendingOperation(state); return; }
     if (buttonId == 6) { synchronizeGroup(state); return; }
     if (buttonId == 7) { runGroupCommand(state, "GET_MEMBERS"); }
@@ -183,19 +270,24 @@ fun main() {
     restoreJournal(state);
     addTextInput(state.window, 1);
     addButton(state.window, 2, "Connect / reconnect");
-    addButton(state.window, 3, "Create group: name in field");
-    addButton(state.window, 4, "Join: invitation in field");
+    addButton(state.window, 11, "Run advanced command");
+    addTextInput(state.window, 15);
+    addButton(state.window, 3, "Create group (name above)");
+    addTextInput(state.window, 16);
+    addButton(state.window, 4, "Join group (invitation above)");
     addButton(state.window, 7, "Members");
     addButton(state.window, 8, "Get invitation");
     addButton(state.window, 6, "Synchronize map");
     addButton(state.window, 13, "Map / next 256 points");
     addButton(state.window, 14, "Zoom: bounds / points");
     addButton(state.window, 12, "Next text page");
-    addButton(state.window, 11, "Run advanced command");
     addButton(state.window, 5, "Retry pending operation");
     plotMap(state);
     if (state.locked) { show(state, "Journal unreadable or identity changed. Sending blocked."); }
-    else { show(state, "Connect. Enter a name or invite, then choose its button."); }
+    else {
+        if (state.group != "") { show(state, "Connect to restore group #" + state.group + "."); }
+        else { show(state, "Connect, then create or join a group."); }
+    }
     println("GM1 CLIENT READY");
 }
 
