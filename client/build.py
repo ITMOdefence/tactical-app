@@ -18,7 +18,7 @@ def main():
     build.mkdir(exist_ok=True)
     source = build / 'client.al'
     source.write_text(
-        '\n'.join((root / name).read_text(encoding='utf-8') for name in ('session.al', 'client.al')),
+        '\n'.join((root / name).read_text(encoding='utf-8') for name in ('session.al', 'map-cache.al', 'client.al')),
         encoding='utf-8',
     )
     module = build / 'client.albc'

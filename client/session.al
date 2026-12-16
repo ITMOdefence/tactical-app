@@ -157,6 +157,7 @@ fun send(state: AppState, command: String, body: String): Bool {
     }
     state.request = state.request + 1;
     state.activeId = formatInt(state.request); state.active = command;
+    if (command == "SYNC") { state.view.mapStale = true; }
     showAccessProgress(state);
     val result = sendText(c.value, "GM1\tREQ\t" + state.activeId + "\t" + command + "\n" + body);
     if (!result.ok) { disconnect(state); show(state, "Connection lost. Pending operation retained."); return false; }
@@ -210,10 +211,32 @@ fun protocolError(state: AppState) {
     disconnect(state); show(state, "Invalid server response. Reconnect.");
 }
 
+fun changeSelectedGroup(state: AppState, group: String) {
+    state.group = group; state.ready = false; state.closed = false;
+    state.title = ""; state.points = ""; state.map = "";
+    state.version = "0"; state.stateVersion = "0"; state.needSync = false;
+    state.view.savedSnapshot = false; state.view.mapStale = false;
+    state.view.output = ""; state.view.page = 0;
+    clearMembers(state);
+}
+
+fun loseGroupAccess(state: AppState, message: String) {
+    changeSelectedGroup(state, "");
+    state.editing = true;
+    val saved = persist(state);
+    forgetMapSnapshot(state);
+    state.editing = false;
+    if (saved) { showGroupEntry(state, message); }
+    else { resetMapPage(state); displayPage(state); }
+}
+
 fun selectGroup(state: AppState, group: String) {
-    state.group = group; state.ready = false; state.points = "";
-    clearMembers(state); resetMapPage(state);
-    state.editing = true; persist(state); state.editing = false; pump(state);
+    if (state.group == group) { synchronizeGroup(state); return; }
+    changeSelectedGroup(state, group);
+    resetMapPage(state);
+    state.editing = true; val saved = persist(state); state.editing = false;
+    if (saved && !state.authenticated) { show(state, "Connect to open the selected group."); }
+    pump(state);
 }
 
 fun createGroup(state: AppState, text: String) {
@@ -274,8 +297,11 @@ fun retryPendingOperation(state: AppState) {
 }
 
 fun synchronizeGroup(state: AppState) {
+    if (state.group == "") { show(state, "Create or join a group first."); return; }
+    state.view.mapStale = true;
     state.needSync = true;
     pump(state);
+    displayPage(state);
 }
 
 fun clearMembers(state: AppState) {
@@ -381,11 +407,18 @@ fun stream(state: AppState, body: String) {
         state.points = state.staged; state.version = field(state.snapshot, 5);
         state.stateVersion = field(state.snapshot, 4); state.closed = field(state.snapshot, 6) == "1";
         state.title = field(state.snapshot, 7); state.map = slice(state.snapshot, "\t", 8, 21);
-        state.ready = true; render(state);
+        state.view.mapStale = false; state.view.savedSnapshot = false;
+        state.ready = true;
     }
     state.snapshot = ""; state.staged = ""; state.active = "";
-    if (!listed) { state.needMembers = true; }
-    if (opened) { showGroupOpened(state); }
+    if (!listed) {
+        state.needMembers = true;
+        saveMapSnapshot(state);
+        if (state.group != field(header, 2)) { return; }
+        render(state);
+        if (state.group != field(header, 2)) { return; }
+        if (opened) { showGroupOpened(state); }
+    }
     if (listed) {
         refreshMembersView(state);
         if (state.pending != "") { return; }
@@ -395,16 +428,15 @@ fun stream(state: AppState, body: String) {
 fun event(state: AppState, command: String, body: String) {
     if (field(body, 0) != state.group) { return; }
     if (command == "GROUP_ACCESS_ENDED") {
-        state.group = ""; state.title = ""; state.ready = false; state.points = "";
-        clearMembers(state); persist(state);
-        plotMap(state);
-        show(state, "Group access ended."); return;
+        loseGroupAccess(state, "Group access ended. Create a group or enter an invitation."); return;
     }
     if (command == "RESYNC_REQUIRED" || command == "MAP_RESET") {
-        state.needSync = true; pump(state); return;
+        synchronizeGroup(state); return;
     }
     if (command == "GROUP_CLOSED") {
-        if (!state.closed) { state.closed = true; show(state, "Group closed."); }
+        if (!state.closed) {
+            state.closed = true; state.view.savedSnapshot = false; show(state, "Group closed.");
+        }
         return;
     }
     if (command == "GROUP_CHANGED" || command == "MEMBERS_CHANGED") {
@@ -412,7 +444,9 @@ fun event(state: AppState, command: String, body: String) {
         if (!newer.ok) { protocolError(state); return; }
         if (newer.value > 0) {
             state.stateVersion = field(body, 1);
-            if (command == "GROUP_CHANGED") { state.title = field(body, 2); render(state); }
+            if (command == "GROUP_CHANGED") {
+                state.title = field(body, 2); state.view.savedSnapshot = false; render(state);
+            }
             if (command == "MEMBERS_CHANGED") {
                 state.needMembers = true;
                 if (state.pending == "") { pump(state); }
@@ -425,11 +459,12 @@ fun event(state: AppState, command: String, body: String) {
     val order = compareUnsigned(field(body, 2), state.version);
     if (!order.ok) { protocolError(state); return; }
     if (order.value <= 0) { return; }
-    if (field(body, 1) != state.version) { state.needSync = true; pump(state); return; }
+    if (field(body, 1) != state.version) { synchronizeGroup(state); return; }
     val point = slice(body, "\t", 4, 9);
     if (!validPoint(point)) { protocolError(state); return; }
     if (find(state.points, field(point, 0)) == "") { state.points = append(state.points, point); }
     state.version = field(body, 2);
+    state.view.savedSnapshot = false;
     val stateOrder = compareUnsigned(field(body, 3), state.stateVersion);
     if (stateOrder.ok && stateOrder.value > 0) { state.stateVersion = field(body, 3); }
     render(state);
@@ -449,12 +484,21 @@ fun onMessageReceived(state: AppState, connection: ConnectionRef, text: String) 
     val command = state.active;
     if (field(header, 4) == "ERR") {
         state.active = ""; state.snapshot = ""; state.staged = "";
+        val code = field(body, 0);
         if (command != "GET_MEMBERS") {
             state.rejected = field(body, 1) == "NOT_SAVED";
             state.failedCommand = command;
         }
+        if ((command == "OPEN_GROUP" || command == "SYNC" || command == "GET_MEMBERS") &&
+            (code == "membership_inactive" || code == "group_not_found" ||
+            (command == "OPEN_GROUP" && code == "forbidden"))) {
+            loseGroupAccess(state, "Group access ended. Create a group or enter an invitation."); return;
+        }
+        if (command == "HELLO" && code == "unauthenticated" && state.group != "") {
+            loseGroupAccess(state, "Sign-in failed. Check this client's credentials."); return;
+        }
         // Keep exact command even for a definite rejection; explicit discard is required.
-        showRequestError(state, command, field(body, 0), field(body, 1));
+        showRequestError(state, command, code, field(body, 1));
         return;
     }
     if (field(header, 4) != "OK") { protocolError(state); return; }
@@ -479,17 +523,21 @@ fun onMessageReceived(state: AppState, connection: ConnectionRef, text: String) 
         if (command == "CREATE_GROUP") { opIndex = 0; }
         if (field(body, 1) != field(savedBody, opIndex)) { protocolError(state); return; }
         if (command == "CREATE_GROUP" || command == "JOIN_GROUP") {
-            state.group = field(body, 0); state.ready = false; state.points = "";
-            clearMembers(state); resetMapPage(state);
+            changeSelectedGroup(state, field(body, 0)); resetMapPage(state);
         }
         if (command == "LEAVE_GROUP") {
-            state.group = ""; state.title = ""; state.ready = false; state.points = "";
-            clearMembers(state); plotMap(state);
+            changeSelectedGroup(state, "");
         }
         val closed = command == "CLOSE_GROUP" && field(body, 0) == state.group;
-        if (closed) { state.closed = true; }
+        if (closed) { state.closed = true; state.view.savedSnapshot = false; }
         state.editing = true;
         state.pending = ""; if (!persist(state)) { state.editing = false; return; }
+        if (command == "LEAVE_GROUP") {
+            forgetMapSnapshot(state);
+            state.editing = false;
+            showGroupEntry(state, "Left the group. Create a group or enter an invitation.");
+            return;
+        }
         state.editing = false;
         if (command == "CREATE_INVITE") { showInvitation(state, field(body, 2), field(body, 6)); }
         else {
@@ -497,7 +545,6 @@ fun onMessageReceived(state: AppState, connection: ConnectionRef, text: String) 
             if (closed) { message = "Group closed."; }
             if (command == "UPDATE_GROUP") { message = "Group renamed."; }
             if (command == "REVOKE_INVITE") { message = "Revoked invitation #" + field(body, 2) + "."; }
-            if (command == "LEAVE_GROUP") { message = "Left the group."; }
             show(state, message);
         }
         pump(state);

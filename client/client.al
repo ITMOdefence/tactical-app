@@ -8,6 +8,10 @@ class ClientView {
     var connecting: Bool = false;
     var restoringGroup: String = "";
     var showingMembers: Bool = false;
+    var savedSnapshot: Bool = false;
+    var mapStale: Bool = false;
+    var cacheWriting: Bool = false;
+    var cacheInvalidated: Bool = false;
 
     constructor() {}
 }
@@ -28,25 +32,53 @@ fun accessProgress(state: AppState): String {
 }
 
 fun showAccessProgress(state: AppState) {
-    if (accessProgress(state) != "") { displayPage(state); }
+    if (accessProgress(state) != "" || state.active == "SYNC") { displayPage(state); }
+}
+
+fun mapHeader(state: AppState): String {
+    if (state.group == "") { return "Choose a group\n"; }
+    var title = state.title;
+    if (title == "") { title = "Group #" + state.group; }
+    var status = "Connect or synchronize to load map";
+    if (state.active == "OPEN_GROUP" || state.active == "SYNC") { status = "Loading map..."; }
+    if (state.map != "") {
+        var source = "Last confirmed map";
+        if (state.view.savedSnapshot) { source = "Last saved snapshot"; }
+        if (!state.ready || state.view.mapStale) {
+            if (state.active == "OPEN_GROUP" || state.active == "SYNC") { status = status + "\n" + source; }
+            else {
+                if (!state.authenticated) { status = "Offline | " + source; }
+                else { status = "Out of date | " + source; }
+            }
+        } else {
+            if (state.points == "") { status = "Group map is empty"; }
+            else { status = "Map up to date"; }
+        }
+    }
+    return title + "\n" + status + "\n";
 }
 
 fun displayPage(state: AppState) {
     val progress = accessProgress(state);
     if (progress != "") {
-        setText(state.window, progress);
+        setText(state.window, mapHeader(state) + progress + "\n" + state.view.plotNote);
         return;
     }
     val total = count(state.view.output, "\n");
     if (state.view.page * 3 >= total) { state.view.page = 0; }
     var end = state.view.page * 3 + 3; if (end > total) { end = total; }
-    setText(state.window, groupActionSummary(state) + slice(state.view.output, "\n", state.view.page * 3, end) + "\nPage " + formatInt(state.view.page + 1) + " / " + formatInt((total + 2) / 3) +
-        " | " + state.view.plotNote);
+    var plot = state.view.plotNote;
+    if (plot != "") { plot = plot + "\n"; }
+    var footer = "";
+    if (total > 3) {
+        footer = "\nText " + formatInt(state.view.page + 1) + "/" + formatInt((total + 2) / 3);
+    }
+    setText(state.window, mapHeader(state) + plot + groupActionSummary(state) +
+        slice(state.view.output, "\n", state.view.page * 3, end) + footer);
 }
 fun show(state: AppState, message: String) {
     state.view.showingMembers = false;
-    state.view.output = message + "\nGroup: " + state.group + " " + state.title +
-        "\nPoints: " + formatInt(count(state.points, "\n"));
+    state.view.output = message;
     state.view.page = 0; displayPage(state);
 }
 
@@ -120,8 +152,8 @@ fun submitGroupForm(state: AppState, text: String, join: Bool) {
 }
 
 fun groupActionSummary(state: AppState): String {
+    if (state.group != "" && state.closed) { return "Map is read only\n"; }
     if (!state.ready) { return ""; }
-    if (state.closed) { return "Map is read only\n"; }
     val role = currentGroupRole(state);
     if (role == "1") { return "Owner | Invitations, rename, close\nGroup field: name or invitation ID\n"; }
     if (role == "2") { return "Member | Leave group\n"; }
@@ -170,17 +202,18 @@ fun showInvitation(state: AppState, id: String, invite: String) {
     show(state, "Invitation ID: " + id + "\n" + invite);
 }
 
-// Rendering requires a deployment-specific physical-mm -> pixel calibration.
-// Until a matching passport is supplied, show the authoritative coordinates as text.
 fun render(state: AppState) {
+    val group = state.group;
     plotMap(state);
+    if (group != state.group) { return; }
     if (state.view.showingMembers && state.ready && !state.closed) { showMembers(state); return; }
-    var text = "Map " + field(state.map, 0) + " / " + field(state.map, 1);
-    if (state.closed) { text = text + " (read only)"; }
-    var i = 0; val total = count(state.points, "\n");
-    while (i < total && i < 12) {
+    var text = "";
+    var i = state.view.plotPage * 256;
+    val end = i + 256;
+    while (i < end) {
         val point = row(state.points, i);
-        text = text + "\n" + field(point, 2) + ": " + field(point, 3) + ", " + field(point, 4) + " mm";
+        if (point == "") { show(state, text); return; }
+        text = append(text, "#" + field(point, 0) + ": " + field(point, 3) + ", " + field(point, 4) + " mm");
         i = i + 1;
     }
     show(state, text);
@@ -196,15 +229,17 @@ fun mapAxis(value: Int, lower: Int, upper: Int, span: Int): Int {
 fun plotMap(state: AppState) {
     // drawImage atomically replaces the background and clears previous markers.
     val background = drawImage(state.window, "tactical-grid.ppm");
+    val total = count(state.points, "\n");
+    val pages = (total + 255) / 256;
+    if (state.view.plotPage >= pages) { state.view.plotPage = 0; }
     if (!background.ok) { state.view.plotNote = "Map asset unavailable"; return; }
-    if (!state.ready || state.group == "") { state.view.plotNote = "Map: waiting for snapshot"; return; }
+    if (state.map == "" || state.group == "") { state.view.plotNote = ""; return; }
     val minX = parseInt(field(state.map, 7)); val minY = parseInt(field(state.map, 8));
     val maxX = parseInt(field(state.map, 9)); val maxY = parseInt(field(state.map, 10));
     if (!minX.ok || !minY.ok || !maxX.ok || !maxY.ok) { state.view.plotNote = "Invalid map bounds"; return; }
     var left = minX.value; var bottom = minY.value; var right = maxX.value; var top = maxY.value;
     if (left < -1000000 || bottom < -1000000 || right > 1000000 || top > 1000000 ||
         left >= right || bottom >= top) { state.view.plotNote = "Unsupported map bounds"; return; }
-    val total = count(state.points, "\n");
     if (state.view.zoomPoints && total > 0) {
         left = 1000000; bottom = 1000000; right = -1000000; top = -1000000;
         var index = 0;
@@ -220,7 +255,6 @@ fun plotMap(state: AppState) {
     }
     var span = right - left; if (top - bottom > span) { span = top - bottom; }
     if (state.view.zoomPoints && span < 20000) { span = 20000; }
-    if (state.view.plotPage * 256 >= total) { state.view.plotPage = 0; }
     var i = state.view.plotPage * 256; var end = i + 256; if (end > total) { end = total; }
     var shown = 0;
     while (i < end) {
@@ -234,19 +268,34 @@ fun plotMap(state: AppState) {
         }
         i = i + 1;
     }
-    state.view.plotNote = "Map " + formatInt(state.view.plotPage + 1) + ": " + formatInt(shown) + "/" + formatInt(total) +
-        " | grid " + formatInt(span / 8) + " mm";
+    var scale = formatInt(span / 8) + " mm";
+    if (span < 8) { scale = "<1 mm"; }
+    var mode = "Bounds";
+    if (state.view.zoomPoints && total > 0) { mode = "Fit points"; }
+    state.view.plotNote = mode + " | Grid " + scale + "\n" + formatInt(total) + " points";
+    if (pages > 0) {
+        state.view.plotNote = state.view.plotNote + " | Map " + formatInt(state.view.plotPage + 1) +
+            "/" + formatInt(pages) + " | " + formatInt(shown) + " shown";
+    }
 }
 
 fun resetMapPage(state: AppState) {
     state.view.plotPage = 0;
+    state.view.zoomPoints = false;
     state.view.showingMembers = false;
     plotMap(state);
+}
+
+fun showGroupEntry(state: AppState, message: String) {
+    state.view.restoringGroup = "";
+    resetMapPage(state);
+    show(state, message);
 }
 
 fun onButtonClick(state: AppState, buttonId: Int) {
     if (state.editing || state.view.connecting) { return; }
     if (buttonId == 12) { state.view.page = state.view.page + 1; displayPage(state); return; }
+    if ((buttonId == 13 || buttonId == 14) && state.map == "") { return; }
     if (buttonId == 13) {
         state.view.showingMembers = false;
         state.view.plotPage = state.view.plotPage + 1; render(state); return;
@@ -312,6 +361,7 @@ fun main() {
     if (!window.ok) { println(window.errorMessage); return; }
     val state = AppState(window.value, config.value); bindAppState(state);
     restoreJournal(state);
+    restoreMapSnapshot(state);
     addTextInput(state.window, 1);
     addButton(state.window, 2, "Connect / reconnect");
     addButton(state.window, 11, "Run advanced command");
@@ -331,11 +381,14 @@ fun main() {
     addButton(state.window, 19, "Revoke invite");
     addButton(state.window, 9, "Leave group");
     addButton(state.window, 10, "Close group");
-    plotMap(state);
-    if (state.locked) { show(state, "Journal unreadable or identity changed. Sending blocked."); }
+    if (state.map != "") { render(state); }
     else {
-        if (state.group != "") { show(state, "Connect to restore group #" + state.group + "."); }
-        else { show(state, "Connect, then create or join a group."); }
+        plotMap(state);
+        if (state.locked) { show(state, "Journal unreadable or identity changed. Sending blocked."); }
+        else {
+            if (state.group != "") { show(state, "Connect to restore group #" + state.group + "."); }
+            else { show(state, "Connect, then create or join a group."); }
+        }
     }
     println("GM1 CLIENT READY");
 }
