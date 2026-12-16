@@ -81,5 +81,35 @@ if 'TACTICAL_GROUP_GRID' not in s:
         }
         widget->rect = (GuiRect){(i32)x, (i32)(top + row * step), cell_width, row_height};
     }''',1)
+if 'TACTICAL_POINT_FORM' not in s:
+    old='''    usize rows = count;
+    if (dashboard && count > 7) {
+        rows = 8 + (count - 7 + 1) / 2;
+        if (rows < 14) rows = 14;
+    }'''
+    assert s.count(old)==1
+    s=s.replace(old,'''    usize rows = count;
+    if (dashboard && count > 7) {
+        /* Access and group controls form a 14-row pane. Point controls sit above the chart. */
+        rows = 14;
+        if (count > 26) return false;
+    }''',1)
+    old='''    usize map_cell = 6;
+    for (usize n = 0; n < w->widgetCount; ++n) {
+        IoWidget *widget = &w->widgets[n];'''
+    assert s.count(old)==1
+    s=s.replace(old,'''    /* TACTICAL_POINT_FORM: match the labels in tactical-grid.ppm. */
+    static const GuiRect point_form[] = {
+        {680, 56, 160, 34}, {1060, 56, 172, 34},
+        {680, 94, 160, 34}, {1060, 94, 172, 34},
+        {496, 132, 180, 34}, {688, 132, 164, 34}, {864, 132, 192, 34}
+    };
+    usize map_cell = 6;
+    for (usize n = 0; n < w->widgetCount; ++n) {
+        IoWidget *widget = &w->widgets[n];
+        if (dashboard && widget->id >= 20 && widget->id <= 26) {
+            widget->rect = point_form[widget->id - 20];
+            continue;
+        }''',1)
 if s != original:
     p.write_text(s)

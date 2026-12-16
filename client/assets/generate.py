@@ -46,19 +46,30 @@ def generate(path):
 
     rect(480,16,784,768,(255,255,255))
     rect(480,16,784,4,(45,92,145))
-    text(496,34,'LOCAL COORDINATES')
-    text(496,64,'SCHEMATIC / NO GEOREFERENCE',scale=2)
-    text(496,94,'ASPECT RATIO PRESERVED',color=(101,121,140))
-    rect(498,125,13,3,(224,40,54)); rect(503,120,3,13,(224,40,54))
-    text(524,120,'SAVED SERVER POINT',color=(101,121,140))
-    text(584,150,'Y +'); text(1176,738,'X +')
+    text(496,32,'ADD POINT / LOCAL COORDINATES')
+    text(496,66,'X / MM')
+    text(880,66,'Y / MM')
+    text(496,104,'AZIMUTH / CDEG')
+    text(880,104,'DISTANCE / MM')
+    text(536,176,'Y +'); text(1176,738,'X +')
     for i in range(9):
         color = (207,219,232) if i % 2 == 0 else (232,239,247)
         rect(584+i*72,176,1,577,color)
         rect(584,176+i*72,577,1,color)
     for x,y,w,h in [(584,176,577,2),(584,751,577,2),(584,176,2,577),(1159,176,2,577)]:
         rect(x,y,w,h,(116,142,171))
-    text(496,766,'USE ZOOM TO FIT SAVED POINTS',scale=1)
+    def cross(x, y):
+        red = (224,40,54)
+        rect(x-4,y,9,1,red)
+        rect(x,y-4,1,9,red)
+
+    cross(509,770)
+    text(528,764,'SAVED POINT')
+    for dx in (-7, 7):
+        for dy in (-7, 7):
+            cross(709+dx,770+dy)
+    text(728,764,'PREVIEW')
+    text(924,766,'SCHEMATIC / NO GEOREFERENCE',scale=1)
     path.parent.mkdir(parents=True,exist_ok=True)
     path.write_bytes(f'P6\n{WIDTH} {HEIGHT}\n255\n'.encode()+pixels)
     return path

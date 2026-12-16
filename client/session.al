@@ -144,6 +144,7 @@ fun disconnect(state: AppState) {
     if (key > 0) {
         val c = connectionByKey(key); if (c.ok) { closeConnection(c.value); }
     }
+    cancelPointPreview(state);
 }
 fun send(state: AppState, command: String, body: String): Bool {
     if (state.locked || state.active != "" || state.connection == 0) { return false; }
@@ -157,6 +158,10 @@ fun send(state: AppState, command: String, body: String): Bool {
     }
     state.request = state.request + 1;
     state.activeId = formatInt(state.request); state.active = command;
+    if (command == "ADD_DETECTION") {
+        state.rejected = false;
+        state.view.pointOutcome = "";
+    }
     if (command == "SYNC") { state.view.mapStale = true; }
     showAccessProgress(state);
     val result = sendText(c.value, "GM1\tREQ\t" + state.activeId + "\t" + command + "\n" + body);
@@ -184,6 +189,10 @@ fun mutate(state: AppState, command: String, prefix: String, suffix: String): Bo
     state.editing = true;
     state.counter = state.counter + 1;
     state.pending = command + "\n" + prefix + formatInt(state.counter) + suffix;
+    if (command == "ADD_DETECTION") {
+        state.view.pointOutcome = "";
+        displayPage(state);
+    }
     if (!persist(state)) { state.editing = false; return false; }
     state.editing = false; state.rejected = false;
     return send(state, command, row(state.pending, 1));
@@ -217,6 +226,7 @@ fun changeSelectedGroup(state: AppState, group: String) {
     state.version = "0"; state.stateVersion = "0"; state.needSync = false;
     state.view.savedSnapshot = false; state.view.mapStale = false;
     state.view.output = ""; state.view.page = 0;
+    state.view.previewGroup = ""; state.view.pointOutcome = "";
     clearMembers(state);
 }
 
@@ -285,6 +295,7 @@ fun revokeInvite(state: AppState, id: String) {
 }
 
 fun discardRejectedOperation(state: AppState) {
+    if (row(state.pending, 0) == "ADD_DETECTION") { state.view.pointOutcome = ""; }
     state.editing = true; state.pending = ""; persist(state); state.editing = false;
     state.rejected = false; show(state, "Rejected operation discarded.");
 }
@@ -435,7 +446,8 @@ fun event(state: AppState, command: String, body: String) {
     }
     if (command == "GROUP_CLOSED") {
         if (!state.closed) {
-            state.closed = true; state.view.savedSnapshot = false; show(state, "Group closed.");
+            state.closed = true; state.view.savedSnapshot = false;
+            cancelPointPreview(state); show(state, "Group closed.");
         }
         return;
     }
@@ -529,7 +541,12 @@ fun onMessageReceived(state: AppState, connection: ConnectionRef, text: String) 
             changeSelectedGroup(state, "");
         }
         val closed = command == "CLOSE_GROUP" && field(body, 0) == state.group;
-        if (closed) { state.closed = true; state.view.savedSnapshot = false; }
+        if (closed) {
+            state.closed = true; state.view.savedSnapshot = false;
+        }
+        if (command == "ADD_DETECTION" && field(body, 0) == state.group) {
+            state.view.pointOutcome = "Point: saved";
+        }
         state.editing = true;
         state.pending = ""; if (!persist(state)) { state.editing = false; return; }
         if (command == "LEAVE_GROUP") {
@@ -539,12 +556,14 @@ fun onMessageReceived(state: AppState, connection: ConnectionRef, text: String) 
             return;
         }
         state.editing = false;
+        if (closed) { cancelPointPreview(state); }
         if (command == "CREATE_INVITE") { showInvitation(state, field(body, 2), field(body, 6)); }
         else {
             var message = "Saved: " + command;
             if (closed) { message = "Group closed."; }
             if (command == "UPDATE_GROUP") { message = "Group renamed."; }
             if (command == "REVOKE_INVITE") { message = "Revoked invitation #" + field(body, 2) + "."; }
+            if (command == "ADD_DETECTION") { message = "Point ID: " + field(body, 3); }
             show(state, message);
         }
         pump(state);

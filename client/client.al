@@ -12,6 +12,13 @@ class ClientView {
     var mapStale: Bool = false;
     var cacheWriting: Bool = false;
     var cacheInvalidated: Bool = false;
+    var previewGroup: String = "";
+    var previewMap: String = "";
+    var previewX: Int = 0;
+    var previewY: Int = 0;
+    var previewAzimuth: Int = 0;
+    var previewDistance: Int = 0;
+    var pointOutcome: String = "";
 
     constructor() {}
 }
@@ -32,7 +39,22 @@ fun accessProgress(state: AppState): String {
 }
 
 fun showAccessProgress(state: AppState) {
-    if (accessProgress(state) != "" || state.active == "SYNC") { displayPage(state); }
+    if (accessProgress(state) != "" || state.active == "SYNC" || state.active == "ADD_DETECTION") {
+        displayPage(state);
+    }
+}
+
+fun pointStatus(state: AppState): String {
+    if (state.active == "ADD_DETECTION") { return "Point: waiting for server\n"; }
+    if (state.view.pointOutcome != "") { return state.view.pointOutcome + "\n"; }
+    val pending = row(state.pending, 1);
+    if (row(state.pending, 0) == "ADD_DETECTION" && field(pending, 0) == state.group) {
+        if (state.locked) { return "Point: journal unavailable\n"; }
+        if (state.editing) { return "Point: writing local journal\n"; }
+        return "Point: outcome unknown\n";
+    }
+    if (hasPointPreview(state)) { return "Point: preview ready\n"; }
+    return "";
 }
 
 fun mapHeader(state: AppState): String {
@@ -61,7 +83,7 @@ fun mapHeader(state: AppState): String {
 fun displayPage(state: AppState) {
     val progress = accessProgress(state);
     if (progress != "") {
-        setText(state.window, mapHeader(state) + progress + "\n" + state.view.plotNote);
+        setText(state.window, mapHeader(state) + progress + "\n" + pointStatus(state) + state.view.plotNote);
         return;
     }
     val total = count(state.view.output, "\n");
@@ -73,7 +95,7 @@ fun displayPage(state: AppState) {
     if (total > 3) {
         footer = "\nText " + formatInt(state.view.page + 1) + "/" + formatInt((total + 2) / 3);
     }
-    setText(state.window, mapHeader(state) + plot + groupActionSummary(state) +
+    setText(state.window, mapHeader(state) + pointStatus(state) + plot + groupActionSummary(state) +
         slice(state.view.output, "\n", state.view.page * 3, end) + footer);
 }
 fun show(state: AppState, message: String) {
@@ -126,6 +148,11 @@ fun showRequestError(state: AppState, command: String, code: String, outcome: St
     if (command == "UPDATE_GROUP") { action = "Rename group"; }
     if (command == "LEAVE_GROUP") { action = "Leave group"; }
     if (command == "CLOSE_GROUP") { action = "Close group"; }
+    if (command == "ADD_DETECTION") {
+        action = "Save point";
+        if (outcome == "NOT_SAVED") { state.view.pointOutcome = "Point: rejected"; }
+        else { state.view.pointOutcome = "Point: outcome unknown"; }
+    }
     if (command == "OPEN_GROUP") {
         action = "Open group";
         if (state.view.restoringGroup == state.group) { action = "Restore last group"; }
@@ -238,9 +265,10 @@ fun plotMap(state: AppState) {
     val maxX = parseInt(field(state.map, 9)); val maxY = parseInt(field(state.map, 10));
     if (!minX.ok || !minY.ok || !maxX.ok || !maxY.ok) { state.view.plotNote = "Invalid map bounds"; return; }
     var left = minX.value; var bottom = minY.value; var right = maxX.value; var top = maxY.value;
-    if (left < -1000000 || bottom < -1000000 || right > 1000000 || top > 1000000 ||
-        left >= right || bottom >= top) { state.view.plotNote = "Unsupported map bounds"; return; }
-    if (state.view.zoomPoints && total > 0) {
+    if (!supportedMapBounds(left, bottom, right, top)) { state.view.plotNote = "Unsupported map bounds"; return; }
+    val preview = hasPointPreview(state);
+    val fit = state.view.zoomPoints && (total > 0 || preview);
+    if (fit) {
         left = 1000000; bottom = 1000000; right = -1000000; top = -1000000;
         var index = 0;
         while (index < total) {
@@ -248,6 +276,12 @@ fun plotMap(state: AppState) {
             if (x < left) { left = x; } if (x > right) { right = x; }
             if (y < bottom) { bottom = y; } if (y > top) { top = y; }
             index = index + 1;
+        }
+        if (preview) {
+            if (state.view.previewX < left) { left = state.view.previewX; }
+            if (state.view.previewX > right) { right = state.view.previewX; }
+            if (state.view.previewY < bottom) { bottom = state.view.previewY; }
+            if (state.view.previewY > top) { top = state.view.previewY; }
         }
         left = left - 1000; right = right + 1000; bottom = bottom - 1000; top = top + 1000;
         if (left < -1000000) { left = -1000000; } if (right > 1000000) { right = 1000000; }
@@ -268,15 +302,30 @@ fun plotMap(state: AppState) {
         }
         i = i + 1;
     }
+    if (preview) {
+        val x = mapAxis(state.view.previewX, left, right, span);
+        val y = mapAxis(state.view.previewY, bottom, top, span);
+        if (x >= 0 && y >= 0) {
+            drawMarker(state.window, 577 + x, 745 - y);
+            drawMarker(state.window, 591 + x, 745 - y);
+            drawMarker(state.window, 577 + x, 759 - y);
+            drawMarker(state.window, 591 + x, 759 - y);
+        }
+    }
     var scale = formatInt(span / 8) + " mm";
     if (span < 8) { scale = "<1 mm"; }
     var mode = "Bounds";
-    if (state.view.zoomPoints && total > 0) { mode = "Fit points"; }
+    if (fit) { mode = "Fit points"; }
     state.view.plotNote = mode + " | Grid " + scale + "\n" + formatInt(total) + " points";
     if (pages > 0) {
         state.view.plotNote = state.view.plotNote + " | Map " + formatInt(state.view.plotPage + 1) +
             "/" + formatInt(pages) + " | " + formatInt(shown) + " shown";
     }
+}
+
+fun supportedMapBounds(left: Int, bottom: Int, right: Int, top: Int): Bool {
+    return left >= -1000000 && bottom >= -1000000 && right <= 1000000 && top <= 1000000 &&
+        left < right && bottom < top;
 }
 
 fun resetMapPage(state: AppState) {
@@ -345,6 +394,9 @@ fun onButtonClick(state: AppState, buttonId: Int) {
     if (buttonId == 10) { runGroupCommand(state, "CLOSE_GROUP"); }
     if (buttonId == 18) { renameGroup(state, input(state, 17)); }
     if (buttonId == 19) { revokeInvite(state, input(state, 17)); }
+    if (buttonId == 24) { previewPointForm(state); }
+    if (buttonId == 25) { confirmPointForm(state); }
+    if (buttonId == 26) { cancelPointPreview(state); }
 }
 
 fun main() {
@@ -381,6 +433,13 @@ fun main() {
     addButton(state.window, 19, "Revoke invite");
     addButton(state.window, 9, "Leave group");
     addButton(state.window, 10, "Close group");
+    addTextInput(state.window, 20);
+    addTextInput(state.window, 21);
+    addTextInput(state.window, 22);
+    addTextInput(state.window, 23);
+    addButton(state.window, 24, "Preview point");
+    addButton(state.window, 25, "Save point");
+    addButton(state.window, 26, "Cancel preview");
     if (state.map != "") { render(state); }
     else {
         plotMap(state);
@@ -393,7 +452,93 @@ fun main() {
     println("GM1 CLIENT READY");
 }
 
-// Manual measurements use the same journalled operation as other inputs.
+fun canEnterPoint(state: AppState): Bool {
+    if (!state.authenticated || !state.ready || state.closed || state.view.mapStale) {
+        show(state, "Open and synchronize a writable group first."); return false;
+    }
+    if (state.pending != "") {
+        show(state, "Resolve the pending operation first."); return false;
+    }
+    return true;
+}
+
+fun hasPointPreview(state: AppState): Bool {
+    return state.view.previewGroup != "" && state.view.previewGroup == state.group &&
+        state.view.previewMap == state.map && state.ready && !state.closed;
+}
+
+fun cancelPointPreview(state: AppState) {
+    if (state.view.previewGroup == "") { return; }
+    state.view.previewGroup = "";
+    render(state);
+}
+
+fun pointFormError(state: AppState, message: String) {
+    cancelPointPreview(state);
+    show(state, message);
+}
+
+fun previewPointForm(state: AppState) {
+    if (!canEnterPoint(state)) { return; }
+    val x = parseInt(input(state, 20));
+    val y = parseInt(input(state, 21));
+    val azimuth = parseInt(input(state, 22));
+    val distance = parseInt(input(state, 23));
+    if (!x.ok || !y.ok) { pointFormError(state, "Enter integer X and Y in millimeters."); return; }
+    if (!azimuth.ok || azimuth.value < 0 || azimuth.value > 35999) {
+        pointFormError(state, "Enter azimuth from 0 to 35999 cdeg."); return;
+    }
+    if (!distance.ok || distance.value < 0 || distance.value > 1000000) {
+        pointFormError(state, "Enter distance from 0 to 1000000 mm."); return;
+    }
+    val minX = parseInt(field(state.map, 7)); val minY = parseInt(field(state.map, 8));
+    val maxX = parseInt(field(state.map, 9)); val maxY = parseInt(field(state.map, 10));
+    if (!minX.ok || !minY.ok || !maxX.ok || !maxY.ok) {
+        pointFormError(state, "Map bounds are unavailable."); return;
+    }
+    if (!supportedMapBounds(minX.value, minY.value, maxX.value, maxY.value)) {
+        pointFormError(state, "This map uses unsupported bounds."); return;
+    }
+    if (x.value < minX.value || x.value > maxX.value || y.value < minY.value || y.value > maxY.value) {
+        pointFormError(state, "X and Y must lie within the map bounds."); return;
+    }
+    state.view.pointOutcome = "";
+    state.view.previewGroup = state.group;
+    state.view.previewMap = state.map;
+    state.view.previewX = x.value; state.view.previewY = y.value;
+    state.view.previewAzimuth = azimuth.value; state.view.previewDistance = distance.value;
+    plotMap(state);
+    if (hasPointPreview(state)) {
+        show(state, "Preview: " + formatInt(x.value) + ", " + formatInt(y.value) + " mm\n" +
+            "Press Save point to submit.");
+    }
+}
+
+fun confirmPointForm(state: AppState) {
+    if (!canEnterPoint(state)) { return; }
+    if (state.active != "") { show(state, "Wait for the current request to finish."); return; }
+    if (!hasPointPreview(state)) { show(state, "Preview the point first."); return; }
+    val x = parseInt(input(state, 20));
+    val y = parseInt(input(state, 21));
+    val azimuth = parseInt(input(state, 22));
+    val distance = parseInt(input(state, 23));
+    if (!x.ok || !y.ok || !azimuth.ok || !distance.ok ||
+        x.value != state.view.previewX || y.value != state.view.previewY ||
+        azimuth.value != state.view.previewAzimuth || distance.value != state.view.previewDistance) {
+        pointFormError(state, "Fields changed. Preview the point again."); return;
+    }
+    val group = state.group;
+    val map = state.map;
+    val time = unixTimeMs();
+    if (!time.ok) { show(state, "Device time unavailable."); return; }
+    state.view.previewGroup = "";
+    plotMap(state);
+    if (state.group != group || state.map != map) { return; }
+    if (!canEnterPoint(state)) { return; }
+    saveDetection(state, x.value, y.value, azimuth.value, distance.value, time.value);
+}
+
+// Keep the command entry point for the development viewer.
 fun addDetection(state: AppState, text: String) {
     if (!state.ready || state.closed || (count(text, " ") != 5 && count(text, " ") != 6)) {
         show(state, "detect Xmm Ymm AZIMUTHcdeg DISTANCEmm [CAPTUREDms] (open group only)"); return;
