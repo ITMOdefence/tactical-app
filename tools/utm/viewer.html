@@ -1,0 +1,24 @@
+<!doctype html><meta charset="utf-8"><title>Tactical GVM lab</title>
+<style>body{font:16px system-ui;background:#edf1f7;color:#152336;margin:24px}main{display:flex;gap:24px;align-items:flex-start}canvas{width:540px;max-width:70vw;background:white;border:1px solid #bcc8d8}aside{max-width:440px}input{width:95%;padding:10px}button{padding:10px;margin:6px 6px 6px 0}pre{white-space:pre-wrap;max-height:300px;overflow:auto}small{color:#536175}</style>
+<h1>Tactical — GVM в UTM</h1><p id="status">Ожидание окна…</p>
+<main><canvas width="720" height="800" tabindex="0"></canvas><aside>
+<p>Слева — изображение настоящего клиента Gon-On из framebuffer PUNos. Нажимай кнопки мышью. Для ввода можно использовать поле ниже.</p>
+<input id="command" placeholder="create Test"><button onclick="submitText()">Ввести в поле клиента</button>
+<button onclick="clickAt(100,204)">Run command</button><button onclick="clickAt(100,148)">Connect</button>
+<button onclick="fill('members')">Участники</button><button onclick="fill('invite')">Приглашение</button>
+<button onclick="fill('next')">Следующая страница</button><button onclick="detect()">Тестовая точка</button>
+<p><small>Это тестовый адаптер дисплея и ввода. Камера, GPS и CVless здесь не эмулируются. Сервер работает в той же VM. Не открывай доступ к этой среде из интернета.</small></p>
+<button onclick="restart()">Перезапустить клиент</button><pre id="logs"></pre>
+</aside></main>
+<script>
+const canvas=document.querySelector('canvas'), ctx=canvas.getContext('2d');
+async function post(data){const r=await fetch('/input',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});if(!r.ok)throw Error(await r.text())}
+function clickAt(x,y){return post({kind:'click',x,y})}
+async function submitText(){await post({kind:'text',text:document.querySelector('#command').value})}
+async function fill(text){document.querySelector('#command').value=text;await submitText();await clickAt(100,204)}
+function detect(){return fill('detect 1200 -300 9000 1200 '+Date.now())}
+async function restart(){await fetch('/restart',{method:'POST'});}
+canvas.addEventListener('click',e=>{const r=canvas.getBoundingClientRect();clickAt(Math.round((e.clientX-r.left)*720/r.width),Math.round((e.clientY-r.top)*800/r.height)).catch(alert)});
+canvas.addEventListener('keydown',e=>{if(e.key==='Backspace'||e.key.length===1){e.preventDefault();post({kind:'key',key:e.key}).catch(alert)}});
+async function refresh(){try{const r=await fetch('/frame.png?t='+Date.now());if(r.ok){const bitmap=await createImageBitmap(await r.blob());ctx.drawImage(bitmap,0,0);bitmap.close()}const status=await (await fetch('/status')).json();document.querySelector('#status').textContent=status.window?'Клиент запущен. Начни с Connect.':'Ожидание окна клиента…';document.querySelector('#logs').textContent=status.log}catch(e){document.querySelector('#status').textContent='Ожидание VM / сборки…'}setTimeout(refresh,700)}refresh();
+</script>
