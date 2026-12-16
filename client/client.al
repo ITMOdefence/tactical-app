@@ -18,9 +18,11 @@ class ClientView {
     var previewY: Int = 0;
     var previewAzimuth: Int = 0;
     var previewDistance: Int = 0;
+    var previewCaptured: String = "";
     var pointOutcome: String = "";
+    val photo: PhotoScreen;
 
-    constructor() {}
+    constructor() { this.photo = PhotoScreen(); }
 }
 
 fun input(state: AppState, id: Int): String {
@@ -53,7 +55,10 @@ fun pointStatus(state: AppState): String {
         if (state.editing) { return "Point: writing local journal\n"; }
         return "Point: outcome unknown\n";
     }
-    if (hasPointPreview(state)) { return "Point: preview ready\n"; }
+    if (hasPointPreview(state)) {
+        if (state.view.previewCaptured != "") { return "Sample: selected point ready\n"; }
+        return "Point: preview ready\n";
+    }
     return "";
 }
 
@@ -332,6 +337,8 @@ fun resetMapPage(state: AppState) {
     state.view.plotPage = 0;
     state.view.zoomPoints = false;
     state.view.showingMembers = false;
+    state.view.previewCaptured = "";
+    clearPhotoResult(state);
     plotMap(state);
 }
 
@@ -397,6 +404,9 @@ fun onButtonClick(state: AppState, buttonId: Int) {
     if (buttonId == 24) { previewPointForm(state); }
     if (buttonId == 25) { confirmPointForm(state); }
     if (buttonId == 26) { cancelPointPreview(state); }
+    if (buttonId == 27) { nextPhotoScenario(state); }
+    if (buttonId == 28) { processPhotoSample(state); }
+    if (buttonId == 29) { nextPhotoPoint(state); }
 }
 
 fun main() {
@@ -440,6 +450,9 @@ fun main() {
     addButton(state.window, 24, "Preview point");
     addButton(state.window, 25, "Save point");
     addButton(state.window, 26, "Cancel preview");
+    addButton(state.window, 27, "Next scenario");
+    addButton(state.window, 28, "Process sample");
+    addButton(state.window, 29, "Next result");
     if (state.map != "") { render(state); }
     else {
         plotMap(state);
@@ -468,6 +481,8 @@ fun hasPointPreview(state: AppState): Bool {
 }
 
 fun cancelPointPreview(state: AppState) {
+    clearPhotoResult(state);
+    state.view.previewCaptured = "";
     if (state.view.previewGroup == "") { return; }
     state.view.previewGroup = "";
     render(state);
@@ -478,6 +493,35 @@ fun pointFormError(state: AppState, message: String) {
     show(state, message);
 }
 
+fun preparePointPreview(state: AppState, x: Int, y: Int, azimuth: Int, distance: Int, captured: String): Bool {
+    if (azimuth < 0 || azimuth > 35999) {
+        pointFormError(state, "Azimuth must be between 0 and 35999 cdeg."); return false;
+    }
+    if (distance < 0 || distance > 1000000) {
+        pointFormError(state, "Distance must be between 0 and 1000000 mm."); return false;
+    }
+    val minX = parseInt(field(state.map, 7)); val minY = parseInt(field(state.map, 8));
+    val maxX = parseInt(field(state.map, 9)); val maxY = parseInt(field(state.map, 10));
+    if (!minX.ok || !minY.ok || !maxX.ok || !maxY.ok) {
+        pointFormError(state, "Map bounds are unavailable."); return false;
+    }
+    if (!supportedMapBounds(minX.value, minY.value, maxX.value, maxY.value)) {
+        pointFormError(state, "This map uses unsupported bounds."); return false;
+    }
+    if (x < minX.value || x > maxX.value || y < minY.value || y > maxY.value) {
+        pointFormError(state, "X and Y must lie within the map bounds."); return false;
+    }
+    state.view.pointOutcome = "";
+    state.view.previewGroup = state.group;
+    state.view.previewMap = state.map;
+    state.view.previewX = x; state.view.previewY = y;
+    state.view.previewAzimuth = azimuth; state.view.previewDistance = distance;
+    state.view.previewCaptured = captured;
+    plotMap(state);
+    return hasPointPreview(state) && state.view.previewCaptured == captured &&
+        state.view.previewX == x && state.view.previewY == y;
+}
+
 fun previewPointForm(state: AppState) {
     if (!canEnterPoint(state)) { return; }
     val x = parseInt(input(state, 20));
@@ -485,57 +529,49 @@ fun previewPointForm(state: AppState) {
     val azimuth = parseInt(input(state, 22));
     val distance = parseInt(input(state, 23));
     if (!x.ok || !y.ok) { pointFormError(state, "Enter integer X and Y in millimeters."); return; }
-    if (!azimuth.ok || azimuth.value < 0 || azimuth.value > 35999) {
-        pointFormError(state, "Enter azimuth from 0 to 35999 cdeg."); return;
-    }
-    if (!distance.ok || distance.value < 0 || distance.value > 1000000) {
-        pointFormError(state, "Enter distance from 0 to 1000000 mm."); return;
-    }
-    val minX = parseInt(field(state.map, 7)); val minY = parseInt(field(state.map, 8));
-    val maxX = parseInt(field(state.map, 9)); val maxY = parseInt(field(state.map, 10));
-    if (!minX.ok || !minY.ok || !maxX.ok || !maxY.ok) {
-        pointFormError(state, "Map bounds are unavailable."); return;
-    }
-    if (!supportedMapBounds(minX.value, minY.value, maxX.value, maxY.value)) {
-        pointFormError(state, "This map uses unsupported bounds."); return;
-    }
-    if (x.value < minX.value || x.value > maxX.value || y.value < minY.value || y.value > maxY.value) {
-        pointFormError(state, "X and Y must lie within the map bounds."); return;
-    }
-    state.view.pointOutcome = "";
-    state.view.previewGroup = state.group;
-    state.view.previewMap = state.map;
-    state.view.previewX = x.value; state.view.previewY = y.value;
-    state.view.previewAzimuth = azimuth.value; state.view.previewDistance = distance.value;
-    plotMap(state);
-    if (hasPointPreview(state)) {
+    if (!azimuth.ok) { pointFormError(state, "Enter an integer azimuth in cdeg."); return; }
+    if (!distance.ok) { pointFormError(state, "Enter an integer distance in millimeters."); return; }
+    clearPhotoResult(state);
+    if (preparePointPreview(state, x.value, y.value, azimuth.value, distance.value, "")) {
         show(state, "Preview: " + formatInt(x.value) + ", " + formatInt(y.value) + " mm\n" +
             "Press Save point to submit.");
     }
 }
 
-fun confirmPointForm(state: AppState) {
-    if (!canEnterPoint(state)) { return; }
-    if (state.active != "") { show(state, "Wait for the current request to finish."); return; }
-    if (!hasPointPreview(state)) { show(state, "Preview the point first."); return; }
+fun manualFieldsMatchPreview(state: AppState): Bool {
     val x = parseInt(input(state, 20));
     val y = parseInt(input(state, 21));
     val azimuth = parseInt(input(state, 22));
     val distance = parseInt(input(state, 23));
-    if (!x.ok || !y.ok || !azimuth.ok || !distance.ok ||
-        x.value != state.view.previewX || y.value != state.view.previewY ||
-        azimuth.value != state.view.previewAzimuth || distance.value != state.view.previewDistance) {
+    return x.ok && y.ok && azimuth.ok && distance.ok &&
+        x.value == state.view.previewX && y.value == state.view.previewY &&
+        azimuth.value == state.view.previewAzimuth && distance.value == state.view.previewDistance;
+}
+
+fun confirmPointForm(state: AppState) {
+    if (!canEnterPoint(state)) { return; }
+    if (state.active != "") { show(state, "Wait for the current request to finish."); return; }
+    if (!hasPointPreview(state)) { show(state, "Preview or select a point first."); return; }
+    var captured = state.view.previewCaptured;
+    if (captured == "" && !manualFieldsMatchPreview(state)) {
         pointFormError(state, "Fields changed. Preview the point again."); return;
+    }
+    if (captured == "") {
+        val time = unixTimeMs();
+        if (!time.ok) { show(state, "Device time unavailable."); return; }
+        captured = time.value;
     }
     val group = state.group;
     val map = state.map;
-    val time = unixTimeMs();
-    if (!time.ok) { show(state, "Device time unavailable."); return; }
+    val x = state.view.previewX; val y = state.view.previewY;
+    val azimuth = state.view.previewAzimuth; val distance = state.view.previewDistance;
     state.view.previewGroup = "";
+    state.view.previewCaptured = "";
+    clearPhotoResult(state);
     plotMap(state);
     if (state.group != group || state.map != map) { return; }
     if (!canEnterPoint(state)) { return; }
-    saveDetection(state, x.value, y.value, azimuth.value, distance.value, time.value);
+    saveDetection(state, x, y, azimuth, distance, captured);
 }
 
 // Keep the command entry point for the development viewer.

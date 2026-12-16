@@ -111,5 +111,15 @@ if 'TACTICAL_POINT_FORM' not in s:
             widget->rect = point_form[widget->id - 20];
             continue;
         }''',1)
+if 'TACTICAL_PHOTO_SAMPLE' not in s:
+    old='''        {496, 132, 180, 34}, {688, 132, 164, 34}, {864, 132, 192, 34}
+    };'''
+    assert s.count(old)==1
+    s=s.replace(old,'''        {496, 132, 180, 34}, {688, 132, 164, 34}, {864, 132, 192, 34},
+        /* TACTICAL_PHOTO_SAMPLE: scenario, process and next result. */
+        {852, 21, 190, 34}, {1052, 21, 192, 34}, {1068, 132, 164, 34}
+    };''',1)
+    s=s.replace('if (count > 26) return false;', 'if (count > 29) return false;',1)
+    s=s.replace('widget->id >= 20 && widget->id <= 26', 'widget->id >= 20 && widget->id <= 29',1)
 if s != original:
     p.write_text(s)
