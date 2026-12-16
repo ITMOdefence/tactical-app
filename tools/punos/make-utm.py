@@ -21,7 +21,7 @@ def main():
     config['Information']={'Name':'PUNos Tactical','UUID':str(uuid.uuid4()).upper(),'Icon':'linux','IconCustom':False}
     config['System'].update(Architecture='x86_64',Target='q35',CPU='max',CPUCount=2,MemorySize=1024,ForceMulticore=False)
     config['QEMU'].update(Hypervisor=False,UEFIBoot=False,DebugLog=True,AdditionalArguments=[
-        '-append','"console=ttyS0,115200 rdinit=/init panic=-1 ip=off random.trust_cpu=on punos.data=/dev/vda video=Virtual-1:1280x800@60"',
+        '-append','"console=ttyS0,115200 rdinit=/init panic=-1 ip=10.0.2.15::10.0.2.2:255.255.255.0::eth0:off random.trust_cpu=on punos.data=/dev/vda video=Virtual-1:1280x800@60"',
         '-chardev','socket,id=punosserial,host=127.0.0.1,port=12345,server=on,wait=off',
         '-serial','chardev:punosserial'])
     config['Display']=[{'Hardware':'virtio-vga','DynamicResolution':False,'NativeResolution':False,
@@ -36,7 +36,9 @@ def main():
     disk_argument = 'file=' + str((data / 'punos-data.img').resolve()).replace(',', ',,') + ',format=raw,if=virtio'
     config['QEMU']['AdditionalArguments'] += ['-drive', '"' + disk_argument + '"']
     config['Network']=[{'Mode':'Emulated','Hardware':'virtio-net-pci','MacAddress':'52:54:00:70:75:6e',
-                        'IsolateFromHost':False,'PortForward':[]}]
+                        'IsolateFromHost':False,'PortForward':[{
+                            'Protocol':'TCP','HostAddress':'127.0.0.1','HostPort':19000,
+                            'GuestAddress':'10.0.2.15','GuestPort':9000}]}]
     config['Serial']=[];config['Sound']=[]
     config['Sharing']={'ClipboardSharing':False,'DirectoryShareMode':'None','DirectoryShareReadOnly':True}
     (bundle/'config.plist').write_bytes(plistlib.dumps(config))

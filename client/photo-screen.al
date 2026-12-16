@@ -40,12 +40,6 @@ fun processPhotoSample(state: AppState) {
     if (photo.processing || !canEnterPoint(state)) { return; }
     val group = state.session.group;
     val map = state.session.map;
-    val left = parseInt(field(map, 7)); val bottom = parseInt(field(map, 8));
-    val right = parseInt(field(map, 9)); val top = parseInt(field(map, 10));
-    if (!left.ok || !bottom.ok || !right.ok || !top.ok ||
-        !supportedMapBounds(left.value, bottom.value, right.value, top.value)) {
-        pointFormError(state, "Map bounds are unavailable."); return;
-    }
     photo.processing = true;
     cancelPointPreview(state);
     if (state.session.group != group || state.session.map != map || !canEnterPoint(state)) {
@@ -53,7 +47,7 @@ fun processPhotoSample(state: AppState) {
     }
     photo.group = group; photo.map = map;
     show(state, "Processing sample...");
-    val result = readPhotoResult(photo.scenario, left.value, bottom.value, right.value, top.value);
+    val result = readPhotoResult(photo.scenario);
     photo.processing = false;
     if (photo.group != group || state.session.group != group || state.session.map != map) { return; }
     if (result.kind == "empty") {
@@ -81,7 +75,7 @@ fun selectPhotoPoint(state: AppState) {
         pointFormError(state, "The selected result has invalid values."); return;
     }
     val message = "Sample point " + formatInt(photo.selected + 1) + "/" +
-        formatInt(count(photo.points, "\n")) + ": " + formatInt(x.value) + ", " + formatInt(y.value) + " mm";
+        formatInt(count(photo.points, "\n")) + ": " + degrees(x.value) + ", " + degrees(y.value);
     photo.processing = true;
     val ready = preparePointPreview(state, x.value, y.value, azimuth.value, distance.value, photo.captured);
     photo.processing = false;

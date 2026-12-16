@@ -3,7 +3,7 @@ fun testConfig(address: String, identity: String): String {
 }
 
 fun reply(state: Session, status: String, body: String) {
-    receiveSession(state, "GM1\tRES\t" + state.activeId + "\t" + state.active + "\t" + status + "\n" + body);
+    receiveSession(state, "GM2\tRES\t" + state.activeId + "\t" + state.active + "\t" + status + "\n" + body);
 }
 
 fun startRequest(state: Session, command: String, id: String, group: String) {
@@ -78,7 +78,7 @@ fun testSnapshot(): Bool {
 fun testMembers(): Bool {
     val state = Session(testConfig("127.0.0.1", "test"));
     startRequest(state, "HELLO", "1", "");
-    reply(state, "OK", "18446744073709551615\tMe\tGM1\t1000000000000");
+    reply(state, "OK", "18446744073709551615\tMe\tGM2\t1000000000000");
     state.group = "42";
     state.subscribed = true;
     startRequest(state, "GET_MEMBERS", "2", "42");
@@ -163,8 +163,8 @@ fun testLegacyJournal(): Bool {
     loadSession(migrated);
     val journal = readText("client.state");
     if (migrated.locked || migrated.counter != 19 || !migrated.retryPending ||
-        migrated.pendingCommand != "ADD_DETECTION" || migrated.pendingBody != body ||
-        !journal.ok || row(journal.value, 0) != "TC2" ||
+        migrated.pendingCommand != "REPLAY_LEGACY_DETECTION" || migrated.pendingBody != body ||
+        !journal.ok || row(journal.value, 0) != "TC3" || row(journal.value, 5) != "GM1" || row(journal.value, 6) != body ||
         row(journal.value, 1) != "127.0.0.1:5000\ttest") { return false; }
 
     val map = "1\t1\t1\t0\t0\t0\t0\t-1000\t-1000\t1000\t1000\t1000000\t0";
@@ -173,12 +173,14 @@ fun testLegacyJournal(): Bool {
     val checksum = sha256(data);
     if (!key.ok || !checksum.ok ||
         !writeText("client.map", "CM1\t" + key.value + "\t" + checksum.value + "\r" + data).ok) { return false; }
-    val wrongEndpoint = Session(testConfig("127.0.0.2", "test"));
-    wrongEndpoint.group = "42";
-    loadLegacySnapshot(wrongEndpoint);
-    loadLegacySnapshot(migrated);
-    return wrongEndpoint.map == "" && migrated.cachedSnapshot && migrated.stale && !migrated.subscribed &&
-        migrated.map == map && migrated.points == "90\t10\t1\t1\t2";
+    val reopened = Session(config);
+    loadSession(reopened);
+    if (reopened.pendingCommand != "REPLAY_LEGACY_DETECTION" || reopened.pendingBody != body ||
+        reopened.cachedSnapshot || reopened.points != "") { return false; }
+    if (!writeText("client.state", "TC2\n127.0.0.1:5000\ttest\n19\n42\nADD_DETECTION\n" + body).ok) { return false; }
+    val second = Session(config);
+    loadSession(second);
+    return !second.locked && second.pendingCommand == "REPLAY_LEGACY_DETECTION" && second.pendingBody == body;
 }
 
 fun main() {

@@ -1,4 +1,4 @@
-"""Compile projection tests against the actual mapAxis in client.al; run on Linux GVM."""
+"""Compile coordinate, source selection and frame tests; run on Linux GVM."""
 import argparse
 from pathlib import Path
 import subprocess
@@ -16,30 +16,21 @@ def main():
         if not a.compiler:p.error('Provide --compiler or --run-module')
         root=Path(__file__).resolve().parents[1]
         source=(root/'client.al').read_text()
-        start=source.index('fun mapAxis(');end=source.index('\nfun plotMap(',start)
-        cases=[
-         (-1000000,-1000000,1000000,2000000,0),
-         (1000000,-1000000,1000000,2000000,576),
-         (0,-1000000,1000000,2000000,288),
-         (-100,-100,100,400,144), (100,-100,100,400,432),
-         (150,100,200,20000,288),
-         (-1000001,-1000000,1000000,2000000,-1),
-         (1000001,-1000000,1000000,2000000,-1),
-         (0,0,0,0,-1), (0,100,-100,200,-1),
-         (0,-100,100,199,-1), (0,-100,100,0,-1),
-         (0,-1000001,1000000,2000000,-1),
-         (0,-1000000,1000001,2000000,-1),
-         (0,-100,100,2000001,-1),
-        ]
-        code=source[start:end]+'\nfun main() {\n    var failed = 0;\n'
-        for n,case in enumerate(cases):
-         args=','.join(map(str,case[:4]));expected=case[4]
-         code+=f'    if (mapAxis({args}) != {expected}) {{ println("FAIL {n}"); failed = failed + 1; }}\n'
-        code+='    if (failed == 0) { println("GEOMETRY PASS 15"); }\n}\n'
+        # Only the OS window and I/O handlers are omitted. The same form parser,
+        # state transitions, preview rules and MAP1 encoder run on the real VM.
+        classes=source[:source.index('fun input(')].replace('    val window: WindowRef;', '')
+        classes=classes.replace('window: WindowRef, ', '').replace('this.window = window;', '')
+        preview=source[source.index('fun hasPointPreview('):source.index('fun cancelPointPreview(')]
+        position=(root/'position.al').read_text()
+        position=position[:position.index('fun pollPosition(')] + position[position.index('fun positionStatus('):]
+        position=position[:position.index('fun plotMap(')] + 'fun plotMap(state: AppState) {}'
+        photo=(root/'photo-screen.al').read_text().split('fun clearPhotoResult(')[0]
+        code=chr(10).join([(root/'session.al').read_text(),photo,classes,preview,position,
+                         (root/'tests/geometry_cases.al').read_text()])
         build=root/'build';build.mkdir(exist_ok=True)
         path=build/'geometry.al';module=build/'geometry.albc';path.write_text(code)
         subprocess.run([a.compiler,str(path),'-o',str(module)],check=True)
-        print('Compiled 15 actual Gon-On projection cases')
+        print('Compiled Gon-On position and MAP1 cases')
     if a.vm:
         import os,select
         with tempfile.TemporaryDirectory(prefix='tactical-geometry-') as tmp:
@@ -50,7 +41,7 @@ def main():
                     '--assets-root',str(directory),'--stdout-path',str(fifo),str(module)],timeout=30)
                 output=b''
                 while select.select([fd],[],[],0)[0]:output+=os.read(fd,65536)
-                assert result.returncode==0 and b'GEOMETRY PASS 15\n' in output and b'FAIL' not in output,output
+                assert result.returncode==0 and b'GEOMETRY PASS\n' in output and b'FAIL' not in output,output
                 print(output.decode(),end='')
             finally:os.close(fd)
 

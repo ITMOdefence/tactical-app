@@ -1,4 +1,4 @@
-"""Development viewer for real GVM/PUNos services, not an implementation of GM1.
+"""Development viewer for real GVM/PUNos services, not an implementation of GM2.
 
 Only input injection and software-framebuffer export are lab adapters. Client
 bytecode, uilib, window policy, compositor, TCP backend and database are real.
@@ -189,7 +189,7 @@ class Lab:
     def enter_text(self, text):
         if len(text) > 400 or any(ord(c) < 32 or ord(c) > 126 for c in text):
             raise ValueError('Use at most 400 printable ASCII characters')
-        self.click(100, 88)
+        self.click(100, 238)
         for _ in range(512):
             self.key('Backspace')
         for char in text:

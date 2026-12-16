@@ -4,7 +4,7 @@
 <main><canvas width="720" height="800" tabindex="0"></canvas><aside>
 <p>Слева — изображение настоящего клиента Gon-On из framebuffer PUNos. Нажимай кнопки мышью. Для ввода можно использовать поле ниже.</p>
 <input id="command" placeholder="create Test"><button onclick="submitText()">Ввести в поле клиента</button>
-<button onclick="clickAt(100,204)">Run command</button><button onclick="clickAt(100,148)">Connect</button>
+<button onclick="clickAt(100,314)">Run command</button><button onclick="clickAt(100,275)">Connect</button>
 <button onclick="fill('members')">Участники</button><button onclick="fill('invite')">Приглашение</button>
 <button onclick="fill('next')">Следующая страница</button><button onclick="detect()">Тестовая точка</button>
 <p><small>Это тестовый адаптер дисплея и ввода. Камера, GPS и CVless здесь не эмулируются. Сервер работает в той же VM. Не открывай доступ к этой среде из интернета.</small></p>
@@ -15,8 +15,8 @@ const canvas=document.querySelector('canvas'), ctx=canvas.getContext('2d');
 async function post(data){const r=await fetch('/input',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});if(!r.ok)throw Error(await r.text())}
 function clickAt(x,y){return post({kind:'click',x,y})}
 async function submitText(){await post({kind:'text',text:document.querySelector('#command').value})}
-async function fill(text){document.querySelector('#command').value=text;await submitText();await clickAt(100,204)}
-function detect(){return fill('detect 1200 -300 9000 1200 '+Date.now())}
+async function fill(text){document.querySelector('#command').value=text;await submitText();await clickAt(100,314)}
+function detect(){return fill('detect 59.938880 30.313830 9000 1200 '+Date.now())}
 async function restart(){await fetch('/restart',{method:'POST'});}
 canvas.addEventListener('click',e=>{const r=canvas.getBoundingClientRect();clickAt(Math.round((e.clientX-r.left)*720/r.width),Math.round((e.clientY-r.top)*800/r.height)).catch(alert)});
 canvas.addEventListener('keydown',e=>{if(e.key==='Backspace'||e.key.length===1){e.preventDefault();post({kind:'key',key:e.key}).catch(alert)}});

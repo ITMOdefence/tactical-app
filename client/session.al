@@ -1,4 +1,4 @@
-// GM1 session state and durable client data. The interface owns its presentation.
+// GM2 session state and durable client data. The interface owns its presentation.
 class Session {
     val config: String;
     var status: String = "OFFLINE";
@@ -104,8 +104,8 @@ fun validPoint(point: String): Bool {
     val id = compareUnsigned(field(point, 0), "0");
     val detection = compareUnsigned(field(point, 1), "0");
     val x = parseInt(field(point, 3)); val y = parseInt(field(point, 4));
-    return id.ok && id.value > 0 && detection.ok && detection.value > 0 && x.ok && y.ok &&
-        x.value >= -1000000 && x.value <= 1000000 && y.value >= -1000000 && y.value <= 1000000;
+    return field(point, 2) == "1" && id.ok && id.value > 0 && detection.ok && detection.value > 0 && x.ok && y.ok &&
+        x.value >= -90000000 && x.value <= 90000000 && y.value >= -180000000 && y.value <= 180000000;
 }
 
 fun positive(text: String): Bool {
@@ -120,7 +120,7 @@ fun readStream(command: String): Bool {
 fun mutationFields(command: String): Int {
     if (command == "CREATE_GROUP") { return 16; }
     if (command == "JOIN_GROUP" || command == "UPDATE_GROUP" || command == "REVOKE_INVITE") { return 4; }
-    if (command == "ADD_DETECTION") { return 12; }
+    if (command == "ADD_DETECTION") { return 11; }
     if (command == "CREATE_INVITE" || command == "LEAVE_GROUP" || command == "CLOSE_GROUP") { return 3; }
     return 0;
 }
@@ -139,8 +139,11 @@ fun identityKey(state: Session): String {
 }
 
 fun journalText(state: Session, group: String, command: String, body: String): String {
-    return "TC2\n" + identityKey(state) + "\n" + formatInt(state.counter) + "\n" +
-        group + "\n" + command + "\n" + body;
+    var version = "GM2";
+    var original = command;
+    if (command == "REPLAY_LEGACY_DETECTION") { original = "ADD_DETECTION"; version = "GM1"; }
+    return "TC3\n" + identityKey(state) + "\n" + formatInt(state.counter) + "\n" +
+        group + "\n" + original + "\n" + version + "\n" + body;
 }
 
 fun saveJournal(state: Session, group: String, command: String, body: String): Bool {
@@ -161,7 +164,7 @@ fun snapshotHeader(state: Session): String {
 fun saveSnapshot(state: Session) {
     val data = snapshotHeader(state) + "\n\n" + state.points;
     val checksum = sha256(data);
-    if (!checksum.ok || !writeText("client.snapshot", "TCS1\n" + identityKey(state) + "\n" +
+    if (!checksum.ok || !writeText("client.snapshot", "TCS2\n" + identityKey(state) + "\n" +
         checksum.value + "\n\n" + data).ok) {
         state.storageWarning = "Map cache write failed.";
     } else {
@@ -194,36 +197,6 @@ fun installSnapshot(state: Session, header: String, points: String, stale: Bool)
     state.mapDirty = true;
 }
 
-// The UI branch stored CM1 without a session ID or state version. Display it
-// as stale and let the next complete server snapshot replace it.
-fun loadLegacySnapshot(state: Session) {
-    val cache = readText("client.map");
-    if (!cache.ok) { return; }
-    val envelope = getField(cache.value, "\r", 0);
-    val header = getField(cache.value, "\r", 1);
-    val points = getField(cache.value, "\r", 2);
-    if (!envelope.ok || !header.ok || !points.ok || getField(cache.value, "\r", 3).ok ||
-        field(envelope.value, 0) != "CM1" || count(header.value, "\t") != 17 ||
-        field(header.value, 0) != state.group) { return; }
-    val key = sha256(setting(state, "address") + "\t" + setting(state, "port") + "\t" +
-        setting(state, "stable_id") + "\t" + setting(state, "credential"));
-    val checksum = sha256(header.value + "\r" + points.value);
-    val version = field(header.value, 2);
-    val closed = field(header.value, 3);
-    if (!key.ok || key.value != field(envelope.value, 1) ||
-        !checksum.ok || checksum.value != field(envelope.value, 2) ||
-        !compareUnsigned(version, "0").ok || (closed != "0" && closed != "1")) { return; }
-    state.title = field(header.value, 1);
-    state.version = version;
-    state.closed = closed == "1";
-    state.map = slice(header.value, "\t", 4, 17);
-    state.points = points.value;
-    state.stale = true;
-    state.cachedSnapshot = true;
-    state.legacySnapshot = true;
-    state.mapDirty = true;
-}
-
 fun loadSession(state: Session) {
     val saved = readText("client.state");
     if (saved.ok) {
@@ -232,21 +205,26 @@ fun loadSession(state: Session) {
         val legacy = schema == "TC1" && owner == setting(state, "stable_id");
         val counter = row(saved.value, 2);
         val group = row(saved.value, 3);
-        val command = row(saved.value, 4);
-        val body = row(saved.value, 5);
+        var command = row(saved.value, 4);
+        var version = "GM1";
+        var expected = 6;
+        if (schema == "TC3") { version = row(saved.value, 5); expected = 7; }
+        val body = row(saved.value, expected - 1);
         val lines = count(saved.value, "\n");
         state.counter = number(counter);
-        if ((!legacy && (schema != "TC2" || owner != identityKey(state))) ||
+        if ((!legacy && ((schema != "TC2" && schema != "TC3") || owner != identityKey(state))) ||
+            (version != "GM1" && version != "GM2") ||
             state.counter < 0 || formatInt(state.counter) != counter ||
             (group != "" && !positive(group)) ||
-            (command == "" && (body != "" || (lines != 6 && !(legacy && lines == 5)))) ||
-            (command != "" && (lines != 6 || mutationFields(command) == 0 ||
+            (command == "" && (body != "" || (lines != expected && !(legacy && lines == 5)))) ||
+            (command != "" && (lines != expected || mutationFields(command) == 0 ||
                 (count(body, "\t") != mutationFields(command) &&
                     !(command == "UPDATE_GROUP" && count(body, "\t") == 17)) ||
                 state.counter == 0 || operationId(command, body) != counter ||
                 (command != "CREATE_GROUP" && !positive(field(body, 0)))))) {
             state.locked = true;
         } else {
+            if (version == "GM1" && command == "ADD_DETECTION") { command = "REPLAY_LEGACY_DETECTION"; }
             state.group = group;
             state.pendingCommand = command;
             state.pendingBody = body;
@@ -256,7 +234,7 @@ fun loadSession(state: Session) {
                 state.lastOutcome = "UNKNOWN";
                 state.lastResult = "Restored operation " + counter + " from journal.";
             }
-            if (legacy) { saveJournal(state, group, command, body); }
+            if (schema != "TC3") { saveJournal(state, group, command, body); }
         }
     } else {
         if (saved.errorCode == 5) { saveJournal(state, "", "", ""); }
@@ -269,16 +247,23 @@ fun loadSession(state: Session) {
     if (state.group == "") { return; }
     val cache = readText("client.snapshot");
     if (!cache.ok) {
-        if (cache.errorCode == 5) { loadLegacySnapshot(state); }
+        if (cache.errorCode == 5) { state.legacySnapshot = readText("client.map").ok; }
         return;
     }
-    if (row(cache.value, 0) != "TCS1" || row(cache.value, 1) != identityKey(state)) { return; }
+    if (row(cache.value, 0) != "TCS2" || row(cache.value, 1) != identityKey(state)) { return; }
     val header = getField(cache.value, "\n\n", 1);
     val points = getField(cache.value, "\n\n", 2);
     if (!header.ok || !points.ok || getField(cache.value, "\n\n", 3).ok ||
         !validSnapshotHeader(header.value) || field(header.value, 0) != state.group) { return; }
     val checksum = sha256(header.value + "\n\n" + points.value);
     if (checksum.ok && checksum.value == row(cache.value, 2)) {
+        var index = 0;
+        val total = count(points.value, "\n");
+        while (index < total) {
+            val point = row(points.value, index);
+            if (count(point, "\t") != 5 || !validPoint(point)) { return; }
+            index = index + 1;
+        }
         installSnapshot(state, header.value, points.value, true);
     }
 }
@@ -375,13 +360,13 @@ fun scheduleReconnect(state: Session, message: String) {
 }
 
 fun protocolError(state: Session) {
-    scheduleReconnect(state, "Invalid GM1 response.");
+    scheduleReconnect(state, "Invalid GM2 response.");
 }
 
 fun sendRequest(state: Session, command: String, body: String): Bool {
     if (state.locked || state.active != "" || state.connection == 0) { return false; }
     if (state.request >= 4000) {
-        scheduleReconnect(state, "Reconnecting before the GM1 request limit.");
+        scheduleReconnect(state, "Reconnecting before the GM2 request limit.");
         return false;
     }
     val c = connectionByKey(state.connection);
@@ -392,7 +377,7 @@ fun sendRequest(state: Session, command: String, body: String): Bool {
     state.active = command;
     if (readStream(command)) { state.activeGroup = body; }
     state.responseMs = 15000;
-    val result = sendText(c.value, "GM1\tREQ\t" + state.activeId + "\t" + command + "\n" + body);
+    val result = sendText(c.value, "GM2\tREQ\t" + state.activeId + "\t" + command + "\n" + body);
     if (!result.ok) { scheduleReconnect(state, "Send failed. Connection lost."); return false; }
     return true;
 }
@@ -436,7 +421,7 @@ fun tickSession(state: Session, nowMs: Int) {
     var elapsed = nowMs - previous;
     if (elapsed < 0) { elapsed = 2147483647 - previous + nowMs + 1; }
     if (state.active != "") {
-        if (elapsed >= state.responseMs) { scheduleReconnect(state, "GM1 response timed out."); }
+        if (elapsed >= state.responseMs) { scheduleReconnect(state, "GM2 response timed out."); }
         else { state.responseMs = state.responseMs - elapsed; }
     } else {
         if (state.status == "WAIT_RECONNECT") {
@@ -575,7 +560,7 @@ fun receiveStream(state: Session, body: String) {
             else { state.needSync = state.subscribed; }
             pump(state);
         } else {
-            scheduleReconnect(state, "GM1 stream aborted: " + field(header, 3));
+            scheduleReconnect(state, "GM2 stream aborted: " + field(header, 3));
         }
         return;
     }
@@ -617,7 +602,7 @@ fun receiveStream(state: Session, body: String) {
             }
             // Reserve room for metadata in the persistent snapshot's 1 MiB string.
             if (utf8Size(state.staged).value + utf8Size(page).value > 1047550) {
-                scheduleReconnect(state, "GM1 stream exceeds client capacity.");
+                scheduleReconnect(state, "GM2 stream exceeds client capacity.");
                 return;
             }
             state.staged = append(state.staged, page);
@@ -716,7 +701,7 @@ fun receiveError(state: Session, command: String, body: String) {
 fun receiveAck(state: Session, command: String, body: String) {
     var expected = 6;
     if (command == "UPDATE_GROUP") { expected = 5; }
-    if (command == "CREATE_INVITE" || command == "ADD_DETECTION" || command == "LEAVE_GROUP") { expected = 7; }
+    if (command == "CREATE_INVITE" || command == "ADD_DETECTION" || command == "REPLAY_LEGACY_DETECTION" || command == "LEAVE_GROUP") { expected = 7; }
     if (command == "JOIN_GROUP") { expected = 9; }
     val group = field(body, 0);
     var replayIndex = expected - 1;
@@ -727,6 +712,7 @@ fun receiveAck(state: Session, command: String, body: String) {
         field(body, 1) != operationId(command, state.pendingBody) ||
         !positive(field(body, replayIndex - 2)) ||
         !compareUnsigned(field(body, replayIndex - 1), "0").ok ||
+        (command == "REPLAY_LEGACY_DETECTION" && replay != "1") ||
         (replay != "0" && replay != "1")) {
         protocolError(state);
         return;
@@ -872,7 +858,7 @@ fun receiveSession(state: Session, text: String) {
     val header = row(text, 0);
     val command = field(header, 3);
     val lines = count(text, "\n");
-    if (lines < 2 || field(header, 0) != "GM1") { protocolError(state); return; }
+    if (lines < 2 || field(header, 0) != "GM2") { protocolError(state); return; }
     val body = slice(text, "\n", 1, lines);
     if (count(header, "\t") == 4 && field(header, 1) == "EVT" && field(header, 2) == "0") {
         receiveEvent(state, command, body);
@@ -889,7 +875,7 @@ fun receiveSession(state: Session, text: String) {
     if (readStream(command)) { receiveStream(state, body); return; }
     if (command == "HELLO") {
         if (lines != 2 || count(body, "\t") != 4 || !positive(field(body, 0)) ||
-            field(body, 2) != "GM1" || !compareUnsigned(field(body, 3), "0").ok) {
+            field(body, 2) != "GM2" || !compareUnsigned(field(body, 3), "0").ok) {
             protocolError(state);
             return;
         }
@@ -926,21 +912,21 @@ fun timedMutation(state: Session, command: String, suffix: String) {
     if (!time.ok) { state.notice = "Device time unavailable."; return; }
     mutate(state, command, state.group + "\t", "\t" + time.value + suffix);
 }
-fun saveDetection(state: Session, x: Int, y: Int, azimuth: Int, distance: Int, captured: String) {
+fun saveDetection(state: Session, latitudeE6: Int, longitudeE6: Int, azimuthCdeg: Int, distanceMm: Int, capturedAtMs: String) {
     if (!state.subscribed || state.stale || state.closed) {
         state.notice = "Open a writable group first.";
         return;
     }
-    if (!compareUnsigned(captured, "0").ok) {
+    if (!compareUnsigned(capturedAtMs, "0").ok) {
         state.notice = "Invalid capture time.";
         return;
     }
-    if (x < -1000000 || x > 1000000 || y < -1000000 || y > 1000000 ||
-        azimuth < 0 || azimuth > 35999 || distance < 0 || distance > 1000000) {
+    if (latitudeE6 < -90000000 || latitudeE6 > 90000000 || longitudeE6 < -180000000 || longitudeE6 > 180000000 ||
+        azimuthCdeg < 0 || azimuthCdeg > 35999 || distanceMm < 0 || distanceMm > 1000000) {
         state.notice = "Measurement out of range."; return;
     }
-    mutate(state, "ADD_DETECTION", state.group + "\t", "\t" + field(state.map, 2) + "\t" + captured + "\t\t" +
-        formatInt(x) + "\t" + formatInt(y) + "\t" + formatInt(azimuth) + "\t" + formatInt(distance) + "\t\t");
+    mutate(state, "ADD_DETECTION", state.group + "\t", "\t" + field(state.map, 2) + "\t" + capturedAtMs + "\t\t" +
+        formatInt(latitudeE6) + "\t" + formatInt(longitudeE6) + "\t" + formatInt(azimuthCdeg) + "\t" + formatInt(distanceMm) + "\t\t");
 }
 
 fun joinGroup(state: Session, invitation: String) {
