@@ -5,6 +5,7 @@ class AppState {
     var output: String = "";
     var page: Int = 0;
     var plotPage: Int = 0;
+    var plottedGroup: String = "";
     var plotNote: String = "";
     var zoomPoints: Bool = false;
     var showMembers: Bool = false;
@@ -118,6 +119,10 @@ fun refreshView(state: AppState) {
     val redraw = session.mapDirty;
     if (redraw) {
         session.mapDirty = false;
+        if (state.plottedGroup != session.group) {
+            state.plottedGroup = session.group;
+            state.plotPage = 0;
+        }
         plotMap(state);
     }
     var activity = session.status;
@@ -171,6 +176,26 @@ fun refreshView(state: AppState) {
     } else {
         if (redraw) { displayPage(state); }
     }
+}
+
+// Manual already-computed measurements exercise the same ADD_DETECTION path as future CVless input.
+fun addDetection(state: Session, text: String) {
+    if (count(text, " ") != 5 && count(text, " ") != 6) {
+        state.notice = "detect Xmm Ymm AZIMUTHcdeg DISTANCEmm [CAPTUREDms] (open group only)"; return;
+    }
+    val x = parseInt(getField(text, " ", 1).value); val y = parseInt(getField(text, " ", 2).value);
+    val azimuth = parseInt(getField(text, " ", 3).value); val distance = parseInt(getField(text, " ", 4).value);
+    var captured = "";
+    if (count(text, " ") == 6) { captured = getField(text, " ", 5).value; }
+    else {
+        val time = unixTimeMs();
+        if (!time.ok) { state.notice = "Device time unavailable."; return; }
+        captured = time.value;
+    }
+    if (!x.ok || !y.ok || !azimuth.ok || !distance.ok) {
+        state.notice = "Invalid measurement."; return;
+    }
+    saveDetection(state, x.value, y.value, azimuth.value, distance.value, captured);
 }
 
 fun advancedAction(state: AppState, text: String) {

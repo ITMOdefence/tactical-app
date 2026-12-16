@@ -31,7 +31,7 @@ flowchart LR
 Экран отфильтровывает завершённые членства по `leftAtMs`.
 
 Для действий используются функции сессии, в том числе `openGroup`,
-`createGroup`, `joinGroup`, `addDetection`, `refreshMembers` и `synchronize`.
+`createGroup`, `joinGroup`, `saveDetection`, `refreshMembers` и `synchronize`.
 Формирование тела запроса сосредоточено в сессии. Обработчики окна и сети
 упорядочены билетами по той же схеме, что сервер GM1. При замене GVM или
 изменении её кванта проверьте атомарность выдачи билета в начале обработчика.

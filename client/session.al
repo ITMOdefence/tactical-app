@@ -870,29 +870,21 @@ fun timedMutation(state: Session, command: String, suffix: String) {
     if (!time.ok) { state.notice = "Device time unavailable."; return; }
     mutate(state, command, state.group + "\t", "\t" + time.value + suffix);
 }
-// Manual already-computed measurements exercise the same ADD_DETECTION path as future CVless input.
-fun addDetection(state: Session, text: String) {
-    if (!state.subscribed || state.stale || state.closed || (count(text, " ") != 5 && count(text, " ") != 6)) {
-        state.notice = "detect Xmm Ymm AZIMUTHcdeg DISTANCEmm [CAPTUREDms] (open group only)"; return;
+fun saveDetection(state: Session, x: Int, y: Int, azimuth: Int, distance: Int, captured: String) {
+    if (!state.subscribed || state.stale || state.closed) {
+        state.notice = "Open a writable group first.";
+        return;
     }
-    val x = parseInt(getField(text, " ", 1).value); val y = parseInt(getField(text, " ", 2).value);
-    val azimuth = parseInt(getField(text, " ", 3).value); val distance = parseInt(getField(text, " ", 4).value);
-    var captured = "";
-    if (count(text, " ") == 6) { captured = getField(text, " ", 5).value; }
-    else {
-        val time = unixTimeMs();
-        if (!time.ok) { state.notice = "Device time unavailable."; return; }
-        captured = time.value;
+    if (!compareUnsigned(captured, "0").ok) {
+        state.notice = "Invalid capture time.";
+        return;
     }
-    if (!x.ok || !y.ok || !azimuth.ok || !distance.ok || !compareUnsigned(captured, "0").ok) {
-        state.notice = "Invalid measurement."; return;
-    }
-    if (x.value < -1000000 || x.value > 1000000 || y.value < -1000000 || y.value > 1000000 ||
-        azimuth.value < 0 || azimuth.value > 35999 || distance.value < 0 || distance.value > 1000000) {
+    if (x < -1000000 || x > 1000000 || y < -1000000 || y > 1000000 ||
+        azimuth < 0 || azimuth > 35999 || distance < 0 || distance > 1000000) {
         state.notice = "Measurement out of range."; return;
     }
     mutate(state, "ADD_DETECTION", state.group + "\t", "\t" + field(state.map, 2) + "\t" + captured + "\t\t" +
-        formatInt(x.value) + "\t" + formatInt(y.value) + "\t" + formatInt(azimuth.value) + "\t" + formatInt(distance.value) + "\t\t");
+        formatInt(x) + "\t" + formatInt(y) + "\t" + formatInt(azimuth) + "\t" + formatInt(distance) + "\t\t");
 }
 
 fun joinGroup(state: Session, invitation: String) {
