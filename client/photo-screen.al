@@ -38,8 +38,8 @@ fun nextPhotoScenario(state: AppState) {
 fun processPhotoSample(state: AppState) {
     val photo = state.view.photo;
     if (photo.processing || !canEnterPoint(state)) { return; }
-    val group = state.group;
-    val map = state.map;
+    val group = state.session.group;
+    val map = state.session.map;
     val left = parseInt(field(map, 7)); val bottom = parseInt(field(map, 8));
     val right = parseInt(field(map, 9)); val top = parseInt(field(map, 10));
     if (!left.ok || !bottom.ok || !right.ok || !top.ok ||
@@ -48,15 +48,14 @@ fun processPhotoSample(state: AppState) {
     }
     photo.processing = true;
     cancelPointPreview(state);
-    if (state.group != group || state.map != map || !canEnterPoint(state)) {
+    if (state.session.group != group || state.session.map != map || !canEnterPoint(state)) {
         photo.processing = false; return;
     }
     photo.group = group; photo.map = map;
-    state.view.pointOutcome = "";
     show(state, "Processing sample...");
     val result = readPhotoResult(photo.scenario, left.value, bottom.value, right.value, top.value);
     photo.processing = false;
-    if (photo.group != group || state.group != group || state.map != map) { return; }
+    if (photo.group != group || state.session.group != group || state.session.map != map) { return; }
     if (result.kind == "empty") {
         clearPhotoResult(state);
         show(state, "Sample complete. No points found."); return;
@@ -92,7 +91,7 @@ fun selectPhotoPoint(state: AppState) {
 fun nextPhotoPoint(state: AppState) {
     val photo = state.view.photo;
     if (photo.processing || !canEnterPoint(state)) { return; }
-    if (photo.points == "" || photo.group != state.group || photo.map != state.map) {
+    if (photo.points == "" || photo.group != state.session.group || photo.map != state.session.map) {
         if (state.view.previewCaptured != "") { cancelPointPreview(state); }
         else { clearPhotoResult(state); }
         show(state, "Process a sample for this map first."); return;

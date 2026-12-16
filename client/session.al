@@ -1,37 +1,55 @@
-// GM1 over GVM framed TCP and the durable journal for pending operations.
-class AppState {
-    val window: WindowRef;
-    val view: ClientView;
+// GM1 session state and durable client data. The interface owns its presentation.
+class Session {
     val config: String;
+    var status: String = "OFFLINE";
+    var notice: String = "";
+    var storageWarning: String = "";
+    var locked: Bool = false;
     var connection: Int = 0;
-    var authenticated: Bool = false;
-    var participantId: String = "";
-    var ready: Bool = false;
-    var closed: Bool = false;
-    var group: String = "";
-    var version: String = "0";
-    var stateVersion: String = "0";
-    var points: String = "";
-    var map: String = "";
-    var title: String = "";
-    var pending: String = "";
-    var counter: Int = 0;
     var request: Int = 0;
     var active: String = "";
     var activeId: String = "";
-    var snapshot: String = "";
-    var staged: String = "";
+    var activeGroup: String = "";
+    var responseMs: Int = 0;
+    var retryMs: Int = 0;
+    var retryDelay: Int = 1000;
+    var lastTick: Int = -1;
+    var participant: String = "";
+    var displayName: String = "";
+    var serverTime: String = "";
+
+    var group: String = "";
+    var sessionId: String = "";
+    var subscribed: Bool = false;
+    var stale: Bool = true;
+    var closed: Bool = false;
+    var title: String = "";
+    var version: String = "0";
+    var stateVersion: String = "0";
+    var map: String = "";
+    var points: String = "";
+    var mapDirty: Bool = true;
+    var cachedSnapshot: Bool = false;
+    var legacySnapshot: Bool = false;
     var members: String = "";
-    var needMembers: Bool = false;
+    var membersVersion: String = "";
+    var role: String = "";
     var needSync: Bool = false;
-    var locked: Bool = false;
-    var editing: Bool = false;
-    var rejected: Bool = false;
-    var failedCommand: String = "";
-    constructor(window: WindowRef, config: String) {
-        this.window = window; this.config = config;
-        this.view = ClientView();
-    }
+    var needMembers: Bool = false;
+    var streamHeader: String = "";
+    var staged: String = "";
+    var ignoreStream: Bool = false;
+
+    var counter: Int = 0;
+    var pendingCommand: String = "";
+    var pendingBody: String = "";
+    var retryPending: Bool = false;
+    var canDiscard: Bool = false;
+    var lastCommand: String = "";
+    var lastOutcome: String = "";
+    var lastResult: String = "";
+
+    constructor(config: String) { this.config = config; }
 }
 
 fun field(text: String, index: Int): String {
@@ -74,27 +92,7 @@ fun find(table: String, key: String): String {
     }
     return "";
 }
-fun replace(table: String, key: String, record: String): String {
-    var result = ""; var i = 0; val n = count(table, "\n");
-    while (i < n) {
-        val entry = row(table, i);
-        if (field(entry, 0) == key) { result = append(result, record); }
-        else { result = append(result, entry); }
-        i = i + 1;
-    }
-    return result;
-}
-fun setField(text: String, index: Int, value: String): String {
-    var result = ""; var i = 0; val n = count(text, "\t");
-    while (i < n) {
-        if (i > 0) { result = result + "\t"; }
-        if (i == index) { result = result + value; }
-        else { result = result + field(text, i); }
-        i = i + 1;
-    }
-    return result;
-}
-fun setting(state: AppState, key: String): String {
+fun setting(state: Session, key: String): String {
     val record = find(state.config, key);
     if (key == "map") { return slice(record, "\t", 1, count(record, "\t")); }
     return field(record, 1);
@@ -102,265 +100,6 @@ fun setting(state: AppState, key: String): String {
 fun number(text: String): Int {
     val n = parseInt(text); if (n.ok) { return n.value; } return -1;
 }
-
-fun restoreJournal(state: AppState) {
-    val saved = readText("client.state");
-    if (saved.ok) {
-        state.counter = number(row(saved.value, 2)); state.group = row(saved.value, 3);
-        state.pending = slice(saved.value, "\n", 4, count(saved.value, "\n"));
-        if (row(saved.value, 0) != "TC1" || row(saved.value, 1) != setting(state, "stable_id") ||
-            state.counter < 0 || formatInt(state.counter) != row(saved.value, 2) || count(saved.value, "\n") < 5 ||
-            (state.pending != "" && count(state.pending, "\n") != 2)) { state.locked = true; }
-        if (state.pending != "") {
-            var opIndex = 1; if (row(state.pending, 0) == "CREATE_GROUP") { opIndex = 0; }
-            if (field(row(state.pending, 1), opIndex) != formatInt(state.counter) || state.counter == 0) {
-                state.locked = true;
-            }
-        }
-    } else {
-        // CORE_NOT_FOUND is the only acceptable first-run read failure.
-        if (saved.errorCode != 5) { state.locked = true; }
-        else { persist(state); }
-    }
-}
-
-// One identity owns one durable journal. Never send a mutation before writeText succeeds.
-// Journal: counter, saved group, command (one TAB-separated line), exact body.
-fun persist(state: AppState): Bool {
-    val text = "TC1\n" + setting(state, "stable_id") + "\n" + formatInt(state.counter) + "\n" + state.group + "\n" + state.pending;
-    val saved = writeText("client.state", text);
-    if (!saved.ok) {
-        state.locked = true;
-        show(state, "Journal write failed. Restart to recover; sending is blocked.");
-        return false;
-    }
-    return true;
-}
-fun disconnect(state: AppState) {
-    val key = state.connection;
-    state.connection = 0; state.authenticated = false; state.ready = false;
-    state.participantId = ""; clearMembers(state);
-    state.active = ""; state.activeId = ""; state.snapshot = ""; state.staged = "";
-    if (key > 0) {
-        val c = connectionByKey(key); if (c.ok) { closeConnection(c.value); }
-    }
-    cancelPointPreview(state);
-}
-fun send(state: AppState, command: String, body: String): Bool {
-    if (state.locked || state.active != "" || state.connection == 0) { return false; }
-    // Proactively reconnect before the server's 4096-request limit.
-    if (state.request >= 4000) {
-        disconnect(state); show(state, "Connection request limit. Reconnect."); return false;
-    }
-    val c = connectionByKey(state.connection);
-    if (!c.ok) {
-        disconnect(state); show(state, "Connection no longer available. Reconnect."); return false;
-    }
-    state.request = state.request + 1;
-    state.activeId = formatInt(state.request); state.active = command;
-    if (command == "ADD_DETECTION") {
-        state.rejected = false;
-        state.view.pointOutcome = "";
-    }
-    if (command == "SYNC") { state.view.mapStale = true; }
-    showAccessProgress(state);
-    val result = sendText(c.value, "GM1\tREQ\t" + state.activeId + "\t" + command + "\n" + body);
-    if (!result.ok) { disconnect(state); show(state, "Connection lost. Pending operation retained."); return false; }
-    return true;
-}
-fun pump(state: AppState) {
-    if (!state.authenticated || state.active != "" || state.locked || state.editing) { return; }
-    if (state.group != "" && (!state.ready || state.needSync)) {
-        var command = "SYNC"; if (!state.ready) { command = "OPEN_GROUP"; }
-        state.needSync = false; send(state, command, state.group); return;
-    }
-    if (state.pending != "") {
-        send(state, row(state.pending, 0), row(state.pending, 1)); return;
-    }
-    if (state.ready && state.needMembers) { requestMembers(state); }
-}
-fun mutate(state: AppState, command: String, prefix: String, suffix: String): Bool {
-    if (!state.authenticated || state.active != "" || state.pending != "" || state.locked) {
-        show(state, "Wait for reply or retry the pending operation."); return false;
-    }
-    if (state.counter >= 2147483647) {
-        show(state, "Operation counter exhausted. Provision a new installation identity."); return false;
-    }
-    state.editing = true;
-    state.counter = state.counter + 1;
-    state.pending = command + "\n" + prefix + formatInt(state.counter) + suffix;
-    if (command == "ADD_DETECTION") {
-        state.view.pointOutcome = "";
-        displayPage(state);
-    }
-    if (!persist(state)) { state.editing = false; return false; }
-    state.editing = false; state.rejected = false;
-    return send(state, command, row(state.pending, 1));
-}
-fun timedMutation(state: AppState, command: String, suffix: String) {
-    val time = unixTimeMs();
-    if (!time.ok) { show(state, "Device time unavailable."); return; }
-    mutate(state, command, state.group + "\t", "\t" + time.value + suffix);
-}
-fun connectServer(state: AppState) {
-    if (state.locked) { return; }
-    disconnect(state);
-    val port = number(setting(state, "port"));
-    if (port < 1 || port > 65535) { show(state, "Invalid port in client.conf."); return; }
-    val address = setting(state, "address");
-    show(state, "Connecting to " + address + ":" + formatInt(port) + "...");
-    val opened = connect(address, port);
-    if (!opened.ok) { show(state, "Connection failed: " + opened.errorMessage); return; }
-    val key = connectionKey(opened.value);
-    if (!key.ok) { closeConnection(opened.value); show(state, "Connection resource error."); return; }
-    state.connection = key.value; state.request = 0;
-    send(state, "HELLO", setting(state, "stable_id") + "\t" + setting(state, "credential") + "\t" + setting(state, "display_name"));
-}
-fun protocolError(state: AppState) {
-    disconnect(state); show(state, "Invalid server response. Reconnect.");
-}
-
-fun changeSelectedGroup(state: AppState, group: String) {
-    state.group = group; state.ready = false; state.closed = false;
-    state.title = ""; state.points = ""; state.map = "";
-    state.version = "0"; state.stateVersion = "0"; state.needSync = false;
-    state.view.savedSnapshot = false; state.view.mapStale = false;
-    state.view.output = ""; state.view.page = 0;
-    state.view.previewGroup = ""; state.view.pointOutcome = "";
-    clearMembers(state);
-}
-
-fun loseGroupAccess(state: AppState, message: String) {
-    changeSelectedGroup(state, "");
-    state.editing = true;
-    val saved = persist(state);
-    forgetMapSnapshot(state);
-    state.editing = false;
-    if (saved) { showGroupEntry(state, message); }
-    else { resetMapPage(state); displayPage(state); }
-}
-
-fun selectGroup(state: AppState, group: String) {
-    if (state.group == group) { synchronizeGroup(state); return; }
-    changeSelectedGroup(state, group);
-    resetMapPage(state);
-    state.editing = true; val saved = persist(state); state.editing = false;
-    if (saved && !state.authenticated) { show(state, "Connect to open the selected group."); }
-    pump(state);
-}
-
-fun createGroup(state: AppState, text: String) {
-    if (text == "" || !validateField(text, 128).ok) {
-        show(state, "Enter a valid group name (up to 128 bytes)."); return;
-    }
-    val map = setting(state, "map");
-    if (count(map, "\t") != 13) { show(state, "Check the map settings in client.conf."); return; }
-    val time = unixTimeMs();
-    if (!time.ok) { show(state, "Device time unavailable."); return; }
-    mutate(state, "CREATE_GROUP", "", "\t" + time.value + "\t" + text + "\t" + map);
-}
-
-fun joinGroup(state: AppState, invite: String) {
-    if (count(invite, ":") != 5 || getField(invite, ":", 0).value != "gonmap1") {
-        show(state, "Enter the complete gonmap1: invitation."); return;
-    }
-    if (getField(invite, ":", 1).value != setting(state, "address") ||
-        getField(invite, ":", 2).value != setting(state, "port")) {
-        show(state, "This invitation belongs to a different server."); return;
-    }
-    val group = getField(invite, ":", 3); val code = getField(invite, ":", 4);
-    if (!group.ok || !code.ok || !compareUnsigned(group.value, "1").ok ||
-        compareUnsigned(group.value, "1").value < 0 ||
-        !validateHex(code.value, 32).ok || utf8Size(code.value).value != 64) {
-        show(state, "Invalid invitation."); return;
-    }
-    val time = unixTimeMs();
-    if (!time.ok) { show(state, "Device time unavailable."); return; }
-    mutate(state, "JOIN_GROUP", group.value + "\t", "\t" + time.value + "\t" + code.value);
-}
-
-fun renameGroup(state: AppState, name: String) {
-    if (!allowGroupAction(state, "UPDATE_GROUP")) { return; }
-    if (name == "" || !validateField(name, 128).ok) {
-        show(state, "Enter a new group name (up to 128 bytes)."); return;
-    }
-    mutate(state, "UPDATE_GROUP", state.group + "\t", "\t" + state.stateVersion + "\t" + name);
-}
-
-fun revokeInvite(state: AppState, id: String) {
-    if (!allowGroupAction(state, "REVOKE_INVITE")) { return; }
-    val valid = compareUnsigned(id, "0");
-    if (!valid.ok || valid.value <= 0) { show(state, "Enter the invitation ID."); return; }
-    timedMutation(state, "REVOKE_INVITE", "\t" + id);
-}
-
-fun discardRejectedOperation(state: AppState) {
-    if (row(state.pending, 0) == "ADD_DETECTION") { state.view.pointOutcome = ""; }
-    state.editing = true; state.pending = ""; persist(state); state.editing = false;
-    state.rejected = false; show(state, "Rejected operation discarded.");
-}
-
-fun retryPendingOperation(state: AppState) {
-    if (state.failedCommand == "OPEN_GROUP" && state.pending != "" && state.authenticated) {
-        send(state, row(state.pending, 0), row(state.pending, 1)); return;
-    }
-    pump(state);
-}
-
-fun synchronizeGroup(state: AppState) {
-    if (state.group == "") { show(state, "Create or join a group first."); return; }
-    state.view.mapStale = true;
-    state.needSync = true;
-    pump(state);
-    displayPage(state);
-}
-
-fun clearMembers(state: AppState) {
-    state.members = "";
-    state.needMembers = false;
-}
-
-fun currentGroupRole(state: AppState): String {
-    if (!state.authenticated || !state.ready || state.participantId == "") { return ""; }
-    val member = find(state.members, state.participantId);
-    if (field(member, 4) != "") { return ""; }
-    return field(member, 2);
-}
-
-fun allowGroupAction(state: AppState, command: String): Bool {
-    if (!state.authenticated || !state.ready) { show(state, "Open a group first."); return false; }
-    if (state.active != "" || state.editing) { show(state, "Wait for the current request."); return false; }
-    if (state.locked) { show(state, "Journal unavailable. Restart to recover."); return false; }
-    if (state.closed) { show(state, "Group is closed. Map is read only."); return false; }
-    val role = currentGroupRole(state);
-    if (role == "") { show(state, "Role unavailable. Open Members to reload."); return false; }
-    if (command == "LEAVE_GROUP") {
-        if (role == "2") { return true; }
-        show(state, "The owner can close the group."); return false;
-    }
-    if (role == "1") { return true; }
-    show(state, "This action is available to the group owner."); return false;
-}
-
-fun requestMembers(state: AppState) {
-    state.needMembers = false;
-    send(state, "GET_MEMBERS", state.group);
-}
-
-fun runGroupCommand(state: AppState, command: String) {
-    if (allowGroupAction(state, command)) { timedMutation(state, command, ""); }
-}
-
-fun saveDetection(state: AppState, x: Int, y: Int, azimuth: Int, distance: Int, captured: String) {
-    if (!state.ready || state.closed) { show(state, "An open, writable group is required."); return; }
-    if (x < -1000000 || x > 1000000 || y < -1000000 || y > 1000000 ||
-        azimuth < 0 || azimuth > 35999 || distance < 0 || distance > 1000000) {
-        show(state, "Measurement out of range."); return;
-    }
-    mutate(state, "ADD_DETECTION", state.group + "\t", "\t" + field(state.map, 2) + "\t" + captured + "\t\t" +
-        formatInt(x) + "\t" + formatInt(y) + "\t" + formatInt(azimuth) + "\t" + formatInt(distance) + "\t\t");
-}
-
 fun validPoint(point: String): Bool {
     val id = compareUnsigned(field(point, 0), "0");
     val detection = compareUnsigned(field(point, 1), "0");
@@ -369,209 +108,868 @@ fun validPoint(point: String): Bool {
         x.value >= -1000000 && x.value <= 1000000 && y.value >= -1000000 && y.value <= 1000000;
 }
 
-fun stream(state: AppState, body: String) {
-    val header = row(body, 0); val phase = field(header, 0);
-    if (field(header, 1) != state.activeId || field(header, 2) != state.group) {
-        protocolError(state); return;
-    }
-    if (phase == "ABORT") {
-        val command = state.active;
-        state.snapshot = ""; state.staged = ""; state.active = "";
-        if (command == "OPEN_GROUP") { showRequestError(state, command, field(header, 3), "NA"); return; }
-        if (command == "GET_MEMBERS") { showRequestError(state, command, field(header, 3), "NA"); return; }
-        show(state, "Stream aborted. Press Synchronize."); return;
-    }
-    if (phase == "BEGIN") {
-        var expected = 21; if (state.active == "GET_MEMBERS") { expected = 4; }
-        if (count(header, "\t") != expected || count(body, "\n") != 1) { protocolError(state); return; }
-        state.staged = ""; state.snapshot = header; return;
-    }
-    if (state.snapshot == "") { protocolError(state); return; }
-    if (phase == "PAGE") {
-        var amountIndex = 5; if (state.active == "GET_MEMBERS") { amountIndex = 3; }
-        val amount = number(field(header, amountIndex));
-        if (amount < 0 || amount > 32 || count(body, "\n") != amount + 1) {
-            protocolError(state); return;
+fun positive(text: String): Bool {
+    val n = compareUnsigned(text, "0");
+    return n.ok && n.value > 0;
+}
+
+fun readStream(command: String): Bool {
+    return command == "OPEN_GROUP" || command == "SYNC" || command == "GET_MEMBERS";
+}
+
+fun mutationFields(command: String): Int {
+    if (command == "CREATE_GROUP") { return 16; }
+    if (command == "JOIN_GROUP" || command == "UPDATE_GROUP" || command == "REVOKE_INVITE") { return 4; }
+    if (command == "ADD_DETECTION") { return 12; }
+    if (command == "CREATE_INVITE" || command == "LEAVE_GROUP" || command == "CLOSE_GROUP") { return 3; }
+    return 0;
+}
+
+fun operationId(command: String, body: String): String {
+    if (command == "CREATE_GROUP") { return field(body, 0); }
+    return field(body, 1);
+}
+
+fun endpoint(state: Session): String {
+    return setting(state, "address") + ":" + setting(state, "port");
+}
+
+fun identityKey(state: Session): String {
+    return endpoint(state) + "\t" + setting(state, "stable_id");
+}
+
+fun journalText(state: Session, group: String, command: String, body: String): String {
+    return "TC2\n" + identityKey(state) + "\n" + formatInt(state.counter) + "\n" +
+        group + "\n" + command + "\n" + body;
+}
+
+fun saveJournal(state: Session, group: String, command: String, body: String): Bool {
+    if (state.locked) { return false; }
+    if (writeText("client.state", journalText(state, group, command, body)).ok) { return true; }
+    state.locked = true;
+    state.storageWarning = "Journal write failed. Restart to recover.";
+    return false;
+}
+
+fun snapshotHeader(state: Session): String {
+    var closed = "0";
+    if (state.closed) { closed = "1"; }
+    return state.group + "\t" + state.sessionId + "\t" + state.stateVersion + "\t" +
+        state.version + "\t" + closed + "\t" + state.title + "\t" + state.map;
+}
+
+fun saveSnapshot(state: Session) {
+    val data = snapshotHeader(state) + "\n\n" + state.points;
+    val checksum = sha256(data);
+    if (!checksum.ok || !writeText("client.snapshot", "TCS1\n" + identityKey(state) + "\n" +
+        checksum.value + "\n\n" + data).ok) {
+        state.storageWarning = "Map cache write failed.";
+    } else {
+        state.cachedSnapshot = true;
+        state.storageWarning = "";
+        if (state.legacySnapshot) {
+            if (writeText("client.map", "").ok) { state.legacySnapshot = false; }
+            else { state.storageWarning = "Could not clear previous map cache."; }
         }
-        if (state.active != "GET_MEMBERS" &&
-            (field(header, 3) != field(state.snapshot, 4) || field(header, 4) != field(state.snapshot, 5))) {
-            protocolError(state); return;
+    }
+}
+
+fun validSnapshotHeader(header: String): Bool {
+    return count(header, "\t") == 19 && positive(field(header, 0)) && positive(field(header, 1)) &&
+        positive(field(header, 2)) && compareUnsigned(field(header, 3), "0").ok &&
+        (field(header, 4) == "0" || field(header, 4) == "1") && field(header, 5) != "" &&
+        validateField(field(header, 5), 128).ok;
+}
+
+fun installSnapshot(state: Session, header: String, points: String, stale: Bool) {
+    state.sessionId = field(header, 1);
+    state.stateVersion = field(header, 2);
+    state.version = field(header, 3);
+    state.closed = field(header, 4) == "1";
+    state.title = field(header, 5);
+    state.map = slice(header, "\t", 6, 19);
+    state.points = points;
+    state.stale = stale;
+    state.cachedSnapshot = stale;
+    state.mapDirty = true;
+}
+
+// The UI branch stored CM1 without a session ID or state version. Display it
+// as stale and let the next complete server snapshot replace it.
+fun loadLegacySnapshot(state: Session) {
+    val cache = readText("client.map");
+    if (!cache.ok) { return; }
+    val envelope = getField(cache.value, "\r", 0);
+    val header = getField(cache.value, "\r", 1);
+    val points = getField(cache.value, "\r", 2);
+    if (!envelope.ok || !header.ok || !points.ok || getField(cache.value, "\r", 3).ok ||
+        field(envelope.value, 0) != "CM1" || count(header.value, "\t") != 17 ||
+        field(header.value, 0) != state.group) { return; }
+    val key = sha256(setting(state, "address") + "\t" + setting(state, "port") + "\t" +
+        setting(state, "stable_id") + "\t" + setting(state, "credential"));
+    val checksum = sha256(header.value + "\r" + points.value);
+    val version = field(header.value, 2);
+    val closed = field(header.value, 3);
+    if (!key.ok || key.value != field(envelope.value, 1) ||
+        !checksum.ok || checksum.value != field(envelope.value, 2) ||
+        !compareUnsigned(version, "0").ok || (closed != "0" && closed != "1")) { return; }
+    state.title = field(header.value, 1);
+    state.version = version;
+    state.closed = closed == "1";
+    state.map = slice(header.value, "\t", 4, 17);
+    state.points = points.value;
+    state.stale = true;
+    state.cachedSnapshot = true;
+    state.legacySnapshot = true;
+    state.mapDirty = true;
+}
+
+fun loadSession(state: Session) {
+    val saved = readText("client.state");
+    if (saved.ok) {
+        val schema = row(saved.value, 0);
+        val owner = row(saved.value, 1);
+        val legacy = schema == "TC1" && owner == setting(state, "stable_id");
+        val counter = row(saved.value, 2);
+        val group = row(saved.value, 3);
+        val command = row(saved.value, 4);
+        val body = row(saved.value, 5);
+        val lines = count(saved.value, "\n");
+        state.counter = number(counter);
+        if ((!legacy && (schema != "TC2" || owner != identityKey(state))) ||
+            state.counter < 0 || formatInt(state.counter) != counter ||
+            (group != "" && !positive(group)) ||
+            (command == "" && (body != "" || (lines != 6 && !(legacy && lines == 5)))) ||
+            (command != "" && (lines != 6 || mutationFields(command) == 0 ||
+                (count(body, "\t") != mutationFields(command) &&
+                    !(command == "UPDATE_GROUP" && count(body, "\t") == 17)) ||
+                state.counter == 0 || operationId(command, body) != counter ||
+                (command != "CREATE_GROUP" && !positive(field(body, 0)))))) {
+            state.locked = true;
+        } else {
+            state.group = group;
+            state.pendingCommand = command;
+            state.pendingBody = body;
+            state.retryPending = command != "";
+            if (command != "") {
+                state.lastCommand = command;
+                state.lastOutcome = "UNKNOWN";
+                state.lastResult = "Restored operation " + counter + " from journal.";
+            }
+            if (legacy) { saveJournal(state, group, command, body); }
         }
-        var i = 1;
-        while (i <= amount) {
-            val record = row(body, i);
-            if (count(record, "\t") != 5 || (state.active != "GET_MEMBERS" && !validPoint(record))) { protocolError(state); return; }
-            state.staged = append(state.staged, record); i = i + 1;
-        }
+    } else {
+        if (saved.errorCode == 5) { saveJournal(state, "", "", ""); }
+        else { state.locked = true; }
+    }
+    if (state.locked) {
+        state.storageWarning = "Journal unreadable or belongs to another server or identity.";
         return;
     }
-    if (phase != "END" || count(header, "\t") != 4 || count(body, "\n") != 1) { protocolError(state); return; }
-    val opened = state.active == "OPEN_GROUP";
-    val listed = state.active == "GET_MEMBERS";
-    if (listed) {
-        val version = compareUnsigned(field(header, 3), state.stateVersion);
-        if (field(header, 3) != field(state.snapshot, 3) || !version.ok) { protocolError(state); return; }
-        if (version.value > 0) { state.stateVersion = field(header, 3); }
-        state.members = state.staged;
+    if (state.group == "") { return; }
+    val cache = readText("client.snapshot");
+    if (!cache.ok) {
+        if (cache.errorCode == 5) { loadLegacySnapshot(state); }
+        return;
+    }
+    if (row(cache.value, 0) != "TCS1" || row(cache.value, 1) != identityKey(state)) { return; }
+    val header = getField(cache.value, "\n\n", 1);
+    val points = getField(cache.value, "\n\n", 2);
+    if (!header.ok || !points.ok || getField(cache.value, "\n\n", 3).ok ||
+        !validSnapshotHeader(header.value) || field(header.value, 0) != state.group) { return; }
+    val checksum = sha256(header.value + "\n\n" + points.value);
+    if (checksum.ok && checksum.value == row(cache.value, 2)) {
+        installSnapshot(state, header.value, points.value, true);
+    }
+}
+
+fun clearRequest(state: Session) {
+    state.active = "";
+    state.activeId = "";
+    state.activeGroup = "";
+    state.responseMs = 0;
+    state.streamHeader = "";
+    state.staged = "";
+    state.ignoreStream = false;
+}
+
+fun invalidateStream(state: Session) {
+    state.ignoreStream = true;
+    state.staged = "";
+}
+
+fun markStale(state: Session) {
+    if (!state.stale) { state.mapDirty = true; }
+    state.stale = true;
+}
+
+fun clearGroup(state: Session) {
+    state.group = "";
+    state.sessionId = "";
+    state.subscribed = false;
+    state.closed = false;
+    state.title = "";
+    state.version = "0";
+    state.stateVersion = "0";
+    state.map = "";
+    state.points = "";
+    state.cachedSnapshot = false;
+    state.mapDirty = true;
+    state.members = "";
+    state.membersVersion = "";
+    state.role = "";
+    state.needSync = false;
+    state.needMembers = false;
+    if (readStream(state.active)) { invalidateStream(state); }
+    markStale(state);
+}
+
+fun clearSnapshotFile(state: Session) {
+    // The pinned ABI provides an atomic rewrite, with no unlink operation.
+    val cleared = writeText("client.snapshot", "");
+    val legacy = writeText("client.map", "");
+    if (!cleared.ok || !legacy.ok) { state.storageWarning = "Could not clear map cache."; }
+    if (legacy.ok) { state.legacySnapshot = false; }
+}
+
+fun loseAccess(state: Session) {
+    clearGroup(state);
+    clearSnapshotFile(state);
+    saveJournal(state, "", state.pendingCommand, state.pendingBody);
+    state.notice = "Group access ended.";
+}
+
+fun closeTransport(state: Session) {
+    val key = state.connection;
+    state.connection = 0;
+    state.participant = "";
+    state.displayName = "";
+    state.serverTime = "";
+    state.subscribed = false;
+    state.members = "";
+    state.membersVersion = "";
+    state.role = "";
+    state.needSync = false;
+    state.needMembers = false;
+    markStale(state);
+    clearRequest(state);
+    if (key > 0) {
+        val c = connectionByKey(key);
+        if (c.ok) { closeConnection(c.value); }
+    }
+}
+
+fun scheduleReconnect(state: Session, message: String) {
+    if (state.lastOutcome == "PENDING" && state.pendingCommand != "") {
+        state.lastCommand = state.active;
+        state.lastOutcome = "UNKNOWN";
+        state.lastResult = message;
+    }
+    closeTransport(state);
+    state.status = "WAIT_RECONNECT";
+    state.notice = message;
+    state.retryPending = state.pendingCommand != "" && (state.retryPending || !state.canDiscard);
+    state.retryMs = state.retryDelay;
+    if (state.retryDelay < 16000) { state.retryDelay = state.retryDelay * 2; }
+    else { state.retryDelay = 30000; }
+}
+
+fun protocolError(state: Session) {
+    scheduleReconnect(state, "Invalid GM1 response.");
+}
+
+fun sendRequest(state: Session, command: String, body: String): Bool {
+    if (state.locked || state.active != "" || state.connection == 0) { return false; }
+    if (state.request >= 4000) {
+        scheduleReconnect(state, "Reconnecting before the GM1 request limit.");
+        return false;
+    }
+    val c = connectionByKey(state.connection);
+    if (!c.ok) { scheduleReconnect(state, "Connection lost."); return false; }
+    state.request = state.request + 1;
+    clearRequest(state);
+    state.activeId = formatInt(state.request);
+    state.active = command;
+    if (readStream(command)) { state.activeGroup = body; }
+    state.responseMs = 15000;
+    val result = sendText(c.value, "GM1\tREQ\t" + state.activeId + "\t" + command + "\n" + body);
+    if (!result.ok) { scheduleReconnect(state, "Send failed. Connection lost."); return false; }
+    return true;
+}
+
+fun connectSession(state: Session) {
+    if (state.locked) { return; }
+    if (state.active != "" && state.active == state.pendingCommand) {
+        state.lastOutcome = "UNKNOWN";
+        state.lastResult = "Connection replaced before ACK.";
+    }
+    closeTransport(state);
+    state.retryPending = state.pendingCommand != "" && (state.retryPending || !state.canDiscard);
+    state.status = "CONNECTING";
+    val port = number(setting(state, "port"));
+    if (port < 1 || port > 65535) {
+        state.status = "OFFLINE";
+        state.notice = "Invalid port in client.conf.";
+        return;
+    }
+    val opened = connect(setting(state, "address"), port);
+    if (!opened.ok) { scheduleReconnect(state, "Connection failed: " + opened.errorMessage); return; }
+    val key = connectionKey(opened.value);
+    if (!key.ok) {
+        closeConnection(opened.value);
+        scheduleReconnect(state, "Connection resource error.");
+        return;
+    }
+    state.connection = key.value;
+    state.request = 0;
+    state.status = "AUTHENTICATING";
+    sendRequest(state, "HELLO", setting(state, "stable_id") + "\t" + setting(state, "credential") + "\t" + setting(state, "display_name"));
+}
+
+// Monotonic milliseconds in 0..2147483647, wrapping to zero. Call serially
+// with other session inputs. The first call establishes the clock baseline.
+fun tickSession(state: Session, nowMs: Int) {
+    if (nowMs < 0) { return; }
+    val previous = state.lastTick;
+    state.lastTick = nowMs;
+    if (previous < 0 || state.locked) { return; }
+    var elapsed = nowMs - previous;
+    if (elapsed < 0) { elapsed = 2147483647 - previous + nowMs + 1; }
+    if (state.active != "") {
+        if (elapsed >= state.responseMs) { scheduleReconnect(state, "GM1 response timed out."); }
+        else { state.responseMs = state.responseMs - elapsed; }
     } else {
-        if (field(header, 3) != field(state.snapshot, 5)) { protocolError(state); return; }
-        state.points = state.staged; state.version = field(state.snapshot, 5);
-        state.stateVersion = field(state.snapshot, 4); state.closed = field(state.snapshot, 6) == "1";
-        state.title = field(state.snapshot, 7); state.map = slice(state.snapshot, "\t", 8, 21);
-        state.view.mapStale = false; state.view.savedSnapshot = false;
-        state.ready = true;
+        if (state.status == "WAIT_RECONNECT") {
+            if (elapsed >= state.retryMs) { connectSession(state); }
+            else { state.retryMs = state.retryMs - elapsed; }
+        }
     }
-    state.snapshot = ""; state.staged = ""; state.active = "";
-    if (!listed) {
-        state.needMembers = true;
-        saveMapSnapshot(state);
-        if (state.group != field(header, 2)) { return; }
-        render(state);
-        if (state.group != field(header, 2)) { return; }
-        if (opened) { showGroupOpened(state); }
+}
+
+fun sendPending(state: Session) {
+    // From this point onward only this attempt's correlated NOT_SAVED can allow discard.
+    state.canDiscard = false;
+    state.retryPending = false;
+    state.lastCommand = state.pendingCommand;
+    state.lastOutcome = "PENDING";
+    state.lastResult = operationId(state.pendingCommand, state.pendingBody);
+    sendRequest(state, state.pendingCommand, state.pendingBody);
+}
+
+fun pump(state: Session) {
+    if (state.status != "ONLINE" || state.active != "" || state.locked) { return; }
+    if (state.group != "" && !state.subscribed) {
+        state.needSync = false;
+        sendRequest(state, "OPEN_GROUP", state.group);
+        return;
     }
-    if (listed) {
-        refreshMembersView(state);
-        if (state.pending != "") { return; }
+    if (state.needSync && state.subscribed) {
+        state.needSync = false;
+        sendRequest(state, "SYNC", state.group);
+        return;
+    }
+    if (state.pendingCommand != "" && state.retryPending) {
+        sendPending(state);
+        return;
+    }
+    if (state.needMembers && state.subscribed) {
+        state.needMembers = false;
+        sendRequest(state, "GET_MEMBERS", state.group);
+        return;
+    }
+    state.retryDelay = 1000;
+}
+
+fun retryOperation(state: Session) {
+    if (state.pendingCommand == "") { state.notice = "No pending operation."; return; }
+    if (state.active == state.pendingCommand) { return; }
+    state.retryPending = true;
+    if (state.status == "WAIT_RECONNECT") { connectSession(state); }
+    else { pump(state); }
+}
+
+fun discardOperation(state: Session) {
+    if (!state.canDiscard || state.active != "" || state.pendingCommand == "") {
+        state.notice = "Discard requires NOT_SAVED for the last attempt.";
+        return;
+    }
+    if (!saveJournal(state, state.group, "", "")) { return; }
+    state.pendingCommand = "";
+    state.pendingBody = "";
+    state.canDiscard = false;
+    state.retryPending = false;
+    state.notice = "Rejected operation discarded.";
+    pump(state);
+}
+
+fun openGroup(state: Session, group: String) {
+    if (!positive(group) || state.active != "" || state.pendingCommand != "" || state.locked) { return; }
+    if (group != state.group) {
+        if (!saveJournal(state, group, "", "")) { return; }
+        clearGroup(state);
+        state.group = group;
+    } else {
+        state.needSync = true;
+        markStale(state);
     }
     pump(state);
 }
-fun event(state: AppState, command: String, body: String) {
-    if (field(body, 0) != state.group) { return; }
-    if (command == "GROUP_ACCESS_ENDED") {
-        loseGroupAccess(state, "Group access ended. Create a group or enter an invitation."); return;
-    }
-    if (command == "RESYNC_REQUIRED" || command == "MAP_RESET") {
-        synchronizeGroup(state); return;
-    }
-    if (command == "GROUP_CLOSED") {
-        if (!state.closed) {
-            state.closed = true; state.view.savedSnapshot = false;
-            cancelPointPreview(state); show(state, "Group closed.");
-        }
-        return;
-    }
-    if (command == "GROUP_CHANGED" || command == "MEMBERS_CHANGED") {
-        val newer = compareUnsigned(field(body, 1), state.stateVersion);
-        if (!newer.ok) { protocolError(state); return; }
-        if (newer.value > 0) {
-            state.stateVersion = field(body, 1);
-            if (command == "GROUP_CHANGED") {
-                state.title = field(body, 2); state.view.savedSnapshot = false; render(state);
-            }
-            if (command == "MEMBERS_CHANGED") {
-                state.needMembers = true;
-                if (state.pending == "") { pump(state); }
-            }
-        }
-        return;
-    }
-    if (command != "POINT_ADDED" || !state.ready || state.snapshot != "") { return; }
-    if (count(body, "\t") != 9) { protocolError(state); return; }
-    val order = compareUnsigned(field(body, 2), state.version);
-    if (!order.ok) { protocolError(state); return; }
-    if (order.value <= 0) { return; }
-    if (field(body, 1) != state.version) { synchronizeGroup(state); return; }
-    val point = slice(body, "\t", 4, 9);
-    if (!validPoint(point)) { protocolError(state); return; }
-    if (find(state.points, field(point, 0)) == "") { state.points = append(state.points, point); }
-    state.version = field(body, 2);
-    state.view.savedSnapshot = false;
-    val stateOrder = compareUnsigned(field(body, 3), state.stateVersion);
-    if (stateOrder.ok && stateOrder.value > 0) { state.stateVersion = field(body, 3); }
-    render(state);
+
+fun synchronize(state: Session) {
+    if (state.group == "") { return; }
+    state.needSync = true;
+    markStale(state);
+    pump(state);
 }
-fun onMessageReceived(state: AppState, connection: ConnectionRef, text: String) {
-    val key = connectionKey(connection);
-    if (!key.ok || key.value != state.connection) { return; }
-    val header = row(text, 0); val body = slice(text, "\n", 1, count(text, "\n"));
-    if (field(header, 0) != "GM1") { protocolError(state); return; }
-    if (field(header, 1) == "EVT" && field(header, 2) == "0") {
-        event(state, field(header, 3), body); return;
+
+fun refreshMembers(state: Session) {
+    if (state.group == "") { return; }
+    state.needMembers = true;
+    pump(state);
+}
+
+fun mutate(state: Session, command: String, prefix: String, suffix: String): Bool {
+    if (state.status != "ONLINE" || state.active != "" || state.pendingCommand != "" || state.locked) {
+        state.notice = "Connect and wait for the pending request or operation.";
+        return false;
     }
-    if (count(header, "\t") != 5 || field(header, 1) != "RES" ||
-        field(header, 2) != state.activeId || field(header, 3) != state.active || state.active == "") {
-        protocolError(state); return;
+    if (state.counter >= 2147483647) {
+        state.notice = "Operation counter exhausted. Provision a new identity.";
+        return false;
     }
+    val next = state.counter + 1;
+    val body = prefix + formatInt(next) + suffix;
+    if (mutationFields(command) == 0 || count(body, "\n") != 1 || utf8Size(body).value > 4000) { return false; }
+    state.counter = next;
+    if (!saveJournal(state, state.group, command, body)) { return false; }
+    state.pendingCommand = command;
+    state.pendingBody = body;
+    sendPending(state);
+    return true;
+}
+
+fun validMember(member: String): Bool {
+    val role = field(member, 2);
+    val left = field(member, 4);
+    return count(member, "\t") == 5 && positive(field(member, 0)) &&
+        field(member, 1) != "" && validateField(field(member, 1), 128).ok &&
+        (role == "1" || role == "2") && compareUnsigned(field(member, 3), "0").ok &&
+        (left == "" || (compareUnsigned(left, field(member, 3)).ok &&
+            compareUnsigned(left, field(member, 3)).value >= 0));
+}
+
+fun receiveStream(state: Session, body: String) {
+    val header = row(body, 0);
+    val phase = field(header, 0);
     val command = state.active;
-    if (field(header, 4) == "ERR") {
-        state.active = ""; state.snapshot = ""; state.staged = "";
-        val code = field(body, 0);
-        if (command != "GET_MEMBERS") {
-            state.rejected = field(body, 1) == "NOT_SAVED";
-            state.failedCommand = command;
-        }
-        if ((command == "OPEN_GROUP" || command == "SYNC" || command == "GET_MEMBERS") &&
-            (code == "membership_inactive" || code == "group_not_found" ||
-            (command == "OPEN_GROUP" && code == "forbidden"))) {
-            loseGroupAccess(state, "Group access ended. Create a group or enter an invitation."); return;
-        }
-        if (command == "HELLO" && code == "unauthenticated" && state.group != "") {
-            loseGroupAccess(state, "Sign-in failed. Check this client's credentials."); return;
-        }
-        // Keep exact command even for a definite rejection; explicit discard is required.
-        showRequestError(state, command, code, field(body, 1));
+    val isMembers = command == "GET_MEMBERS";
+    if (field(header, 1) != state.activeId || field(header, 2) != state.activeGroup) {
+        protocolError(state);
         return;
     }
-    if (field(header, 4) != "OK") { protocolError(state); return; }
-    if (command == "OPEN_GROUP" || command == "SYNC" || command == "GET_MEMBERS") {
-        stream(state, body); return;
+    if (phase == "ABORT") {
+        if (count(header, "\t") != 4 || body != header) { protocolError(state); return; }
+        clearRequest(state);
+        if (field(header, 3) == "version_conflict") {
+            if (isMembers) { state.needMembers = state.group != ""; }
+            else { state.needSync = state.subscribed; }
+            pump(state);
+        } else {
+            scheduleReconnect(state, "GM1 stream aborted: " + field(header, 3));
+        }
+        return;
     }
-    state.active = "";
-    if (command == "HELLO") {
-        if (count(body, "\t") != 4 || field(body, 2) != "GM1") { protocolError(state); return; }
-        state.participantId = field(body, 0);
-        state.authenticated = true; showSignedIn(state, field(body, 3)); pump(state); return;
+    if (phase == "BEGIN") {
+        var valid = count(header, "\t") == 4 && positive(field(header, 3));
+        if (!isMembers) {
+            valid = count(header, "\t") == 21 && validSnapshotHeader(slice(header, "\t", 2, 21));
+        }
+        if (!valid || body != header) { protocolError(state); return; }
+        state.streamHeader = header;
+        state.staged = "";
+        state.responseMs = 15000;
+        return;
     }
-    if (state.pending != "" && row(state.pending, 0) == command) {
-        var expected = 0;
-        if (command == "CREATE_GROUP" || command == "UPDATE_GROUP") { expected = 6; }
-        if (command == "UPDATE_GROUP") { expected = 5; }
-        if (command == "CREATE_INVITE" || command == "ADD_DETECTION" || command == "LEAVE_GROUP") { expected = 7; }
-        if (command == "JOIN_GROUP") { expected = 9; }
-        if (command == "REVOKE_INVITE" || command == "CLOSE_GROUP") { expected = 6; }
-        if (count(body, "\t") != expected) { protocolError(state); return; }
-        val savedBody = row(state.pending, 1); var opIndex = 1;
-        if (command == "CREATE_GROUP") { opIndex = 0; }
-        if (field(body, 1) != field(savedBody, opIndex)) { protocolError(state); return; }
-        if (command == "CREATE_GROUP" || command == "JOIN_GROUP") {
-            changeSelectedGroup(state, field(body, 0)); resetMapPage(state);
-        }
-        if (command == "LEAVE_GROUP") {
-            changeSelectedGroup(state, "");
-        }
-        val closed = command == "CLOSE_GROUP" && field(body, 0) == state.group;
-        if (closed) {
-            state.closed = true; state.view.savedSnapshot = false;
-        }
-        if (command == "ADD_DETECTION" && field(body, 0) == state.group) {
-            state.view.pointOutcome = "Point: saved";
-        }
-        state.editing = true;
-        state.pending = ""; if (!persist(state)) { state.editing = false; return; }
-        if (command == "LEAVE_GROUP") {
-            forgetMapSnapshot(state);
-            state.editing = false;
-            showGroupEntry(state, "Left the group. Create a group or enter an invitation.");
+    if (state.streamHeader == "") { protocolError(state); return; }
+    if (phase == "PAGE") {
+        var amountIndex = 5;
+        if (isMembers) { amountIndex = 3; }
+        val amount = number(field(header, amountIndex));
+        if (count(header, "\t") != amountIndex + 1 || amount < 0 || amount > 32 ||
+            count(body, "\n") != amount + 1 ||
+            (!isMembers && (field(header, 3) != field(state.streamHeader, 4) ||
+                field(header, 4) != field(state.streamHeader, 5)))) {
+            protocolError(state);
             return;
         }
-        state.editing = false;
-        if (closed) { cancelPointPreview(state); }
-        if (command == "CREATE_INVITE") { showInvitation(state, field(body, 2), field(body, 6)); }
-        else {
-            var message = "Saved: " + command;
-            if (closed) { message = "Group closed."; }
-            if (command == "UPDATE_GROUP") { message = "Group renamed."; }
-            if (command == "REVOKE_INVITE") { message = "Revoked invitation #" + field(body, 2) + "."; }
-            if (command == "ADD_DETECTION") { message = "Point ID: " + field(body, 3); }
-            show(state, message);
+        if (!state.ignoreStream) {
+            var i = 1;
+            var page = "";
+            while (i <= amount) {
+                val record = row(body, i);
+                if ((isMembers && !validMember(record)) ||
+                    (!isMembers && (count(record, "\t") != 5 || !validPoint(record)))) {
+                    protocolError(state);
+                    return;
+                }
+                page = append(page, record);
+                i = i + 1;
+            }
+            // Reserve room for metadata in the persistent snapshot's 1 MiB string.
+            if (utf8Size(state.staged).value + utf8Size(page).value > 1047550) {
+                scheduleReconnect(state, "GM1 stream exceeds client capacity.");
+                return;
+            }
+            state.staged = append(state.staged, page);
         }
+        state.responseMs = 15000;
+        return;
+    }
+    var versionIndex = 5;
+    if (isMembers) { versionIndex = 3; }
+    if (phase != "END" || count(header, "\t") != 4 || body != header ||
+        field(header, 3) != field(state.streamHeader, versionIndex)) {
+        protocolError(state);
+        return;
+    }
+    if (!state.ignoreStream) {
+        if (isMembers) {
+            val self = find(state.staged, state.participant);
+            if (self == "" || field(self, 4) != "") {
+                loseAccess(state);
+            } else {
+                state.members = state.staged;
+                state.membersVersion = field(header, 3);
+                state.role = field(self, 2);
+                // Membership carries its own version. It cannot certify map metadata.
+            }
+        } else {
+            installSnapshot(state, slice(state.streamHeader, "\t", 2, 21), state.staged, false);
+            state.subscribed = true;
+            state.needMembers = true;
+            saveSnapshot(state);
+        }
+    } else {
+        if (command == "OPEN_GROUP" && state.group != "") { state.subscribed = true; }
+    }
+    clearRequest(state);
+    pump(state);
+}
+
+fun accessError(code: String): Bool {
+    return code == "membership_inactive" || code == "group_not_found";
+}
+
+fun receiveError(state: Session, command: String, body: String) {
+    val code = field(body, 0);
+    val outcome = field(body, 1);
+    val group = state.activeGroup;
+    val mutation = command == state.pendingCommand && command != "";
+    if (count(body, "\t") != 3 || count(body, "\n") != 1 || code == "" ||
+        (mutation && outcome != "NOT_SAVED" && outcome != "UNKNOWN") ||
+        (!mutation && outcome != "NA")) {
+        protocolError(state);
+        return;
+    }
+    clearRequest(state);
+    state.notice = code + " / " + outcome;
+    if (mutation) {
+        state.lastCommand = command;
+        state.lastOutcome = outcome;
+        state.lastResult = body;
+        state.canDiscard = outcome == "NOT_SAVED";
+        if (state.group != "" && field(state.pendingBody, 0) == state.group &&
+            command != "CREATE_GROUP" && command != "JOIN_GROUP") {
+            if (accessError(code)) { loseAccess(state); }
+            if (code == "group_closed") {
+                state.closed = true;
+                state.cachedSnapshot = false;
+                state.mapDirty = true;
+            }
+            if (code == "version_conflict") {
+                state.needSync = true;
+                markStale(state);
+            }
+        }
+        if (outcome == "UNKNOWN") { scheduleReconnect(state, "Operation outcome unknown. Retrying after reconnect."); }
+        else { pump(state); }
+        return;
+    }
+    if (command == "HELLO") {
+        if (code == "storage_error" || code == "server_busy") { scheduleReconnect(state, state.notice); }
+        else {
+            closeTransport(state);
+            state.status = "AUTH_FAILED";
+            if (code == "unauthenticated" && state.group != "") { loseAccess(state); }
+        }
+        return;
+    }
+    if (group == state.group && (accessError(code) || (code == "forbidden" && command != "SYNC"))) {
+        loseAccess(state);
         pump(state);
+        return;
+    }
+    // A read error leaves the previous complete data available as stale.
+    scheduleReconnect(state, state.notice);
+}
+
+fun receiveAck(state: Session, command: String, body: String) {
+    var expected = 6;
+    if (command == "UPDATE_GROUP") { expected = 5; }
+    if (command == "CREATE_INVITE" || command == "ADD_DETECTION" || command == "LEAVE_GROUP") { expected = 7; }
+    if (command == "JOIN_GROUP") { expected = 9; }
+    val group = field(body, 0);
+    var replayIndex = expected - 1;
+    if (command == "CREATE_INVITE") { replayIndex = 5; }
+    val replay = field(body, replayIndex);
+    if (count(body, "\n") != 1 || count(body, "\t") != expected || !positive(group) ||
+        (command != "CREATE_GROUP" && group != field(state.pendingBody, 0)) ||
+        field(body, 1) != operationId(command, state.pendingBody) ||
+        !positive(field(body, replayIndex - 2)) ||
+        !compareUnsigned(field(body, replayIndex - 1), "0").ok ||
+        (replay != "0" && replay != "1")) {
+        protocolError(state);
+        return;
+    }
+    clearRequest(state);
+    state.lastCommand = command;
+    state.lastOutcome = "ACK";
+    state.lastResult = body;
+    state.notice = "Saved: " + command;
+    var selected = state.group;
+    if (command == "CREATE_GROUP" || command == "JOIN_GROUP") {
+        selected = group;
+        // A replayed join alone does not prove that the membership still exists.
+        clearGroup(state);
+        state.group = selected;
+    }
+    if (command == "LEAVE_GROUP" && group == state.group) {
+        if (replay == "0") {
+            selected = "";
+            clearGroup(state);
+            clearSnapshotFile(state);
+        } else {
+            // A historical ACK can coexist with a later rejoin. Verify access again.
+            state.subscribed = false;
+            markStale(state);
+        }
+    }
+    if (command == "CLOSE_GROUP" && group == state.group) {
+        state.closed = true;
+        state.cachedSnapshot = false;
+        state.mapDirty = true;
+    }
+    if (!saveJournal(state, selected, "", "")) { return; }
+    state.pendingCommand = "";
+    state.pendingBody = "";
+    state.canDiscard = false;
+    state.retryPending = false;
+    pump(state);
+}
+
+fun knownGap(before: String, after: String): Bool {
+    val a = parseInt(before);
+    val b = parseInt(after);
+    return a.ok && b.ok && b.value - a.value > 1;
+}
+
+fun advanceStateVersion(state: Session, version: String) {
+    val order = compareUnsigned(version, state.stateVersion);
+    if (order.ok && order.value > 0) {
+        // Beyond Int range, refresh conservatively since the event carries
+        // no previous state version. The map has a separate version chain.
+        if (knownGap(state.stateVersion, version) || !parseInt(version).ok) {
+            state.needSync = true;
+            state.needMembers = true;
+            markStale(state);
+        }
+        state.stateVersion = version;
     }
 }
-fun onConnectionClosed(state: AppState, connection: ConnectionRef, reason: Int) {
-    val key = connectionKey(connection);
-    if (key.ok && key.value == state.connection) {
-        disconnect(state); show(state, "Connection closed. Reconnect to recover.");
+
+fun receiveEvent(state: Session, command: String, body: String) {
+    if (state.group == "" || field(body, 0) != state.group) { return; }
+    val fields = count(body, "\t");
+    if (count(body, "\n") != 1) { protocolError(state); return; }
+    if (command == "RESYNC_REQUIRED") {
+        if (fields != 1) { protocolError(state); return; }
+        if (state.active == "OPEN_GROUP" || state.active == "SYNC") { invalidateStream(state); }
+        synchronize(state);
+        return;
+    }
+    var versionIndex = 1;
+    if (command == "POINT_ADDED") { versionIndex = 3; }
+    if (command == "MAP_RESET") { versionIndex = 2; }
+    val version = field(body, versionIndex);
+    val stateOrder = compareUnsigned(version, state.stateVersion);
+    if (!stateOrder.ok) { protocolError(state); return; }
+    if (command == "GROUP_ACCESS_ENDED") {
+        if (fields != 3) { protocolError(state); return; }
+        if (stateOrder.value >= 0) { loseAccess(state); pump(state); }
+        return;
+    }
+    if (command == "GROUP_CLOSED") {
+        if (fields != 2) { protocolError(state); return; }
+        if (stateOrder.value >= 0) {
+            state.closed = true;
+            state.cachedSnapshot = false;
+            state.mapDirty = true;
+            advanceStateVersion(state, version);
+        }
+    }
+    if (command == "MEMBERS_CHANGED") {
+        if (fields != 2) { protocolError(state); return; }
+        if (state.membersVersion == "" || compareUnsigned(version, state.membersVersion).value > 0) {
+            state.needMembers = true;
+        }
+        advanceStateVersion(state, version);
+    }
+    if (command == "GROUP_CHANGED") {
+        if (fields != 3 || field(body, 2) == "" || !validateField(field(body, 2), 128).ok) {
+            protocolError(state);
+            return;
+        }
+        if (stateOrder.value >= 0) {
+            state.title = field(body, 2);
+            state.cachedSnapshot = false;
+            advanceStateVersion(state, version);
+        }
+    }
+    if (command == "MAP_RESET" || command == "POINT_ADDED") {
+        var mapIndex = 2;
+        if (command == "MAP_RESET") { mapIndex = 1; }
+        val order = compareUnsigned(field(body, mapIndex), state.version);
+        if (!order.ok) { protocolError(state); return; }
+        if (command == "MAP_RESET") {
+            if (fields != 3) { protocolError(state); return; }
+            if (order.value > 0) {
+                advanceStateVersion(state, version);
+                if (state.active == "OPEN_GROUP" || state.active == "SYNC") { invalidateStream(state); }
+                synchronize(state);
+            }
+            return;
+        }
+        if (fields != 9 || !compareUnsigned(field(body, 1), "0").ok) { protocolError(state); return; }
+        if (order.value > 0 && state.subscribed && !state.stale) {
+            val point = slice(body, "\t", 4, 9);
+            if (!validPoint(point)) { protocolError(state); return; }
+            if (field(body, 1) != state.version || knownGap(state.version, field(body, 2)) ||
+                utf8Size(state.points).value + utf8Size(point).value > 1047550) {
+                synchronize(state);
+                return;
+            }
+            state.points = append(state.points, point);
+            state.version = field(body, 2);
+            state.cachedSnapshot = false;
+            state.mapDirty = true;
+            advanceStateVersion(state, version);
+        }
+    }
+    pump(state);
+}
+
+fun receiveSession(state: Session, text: String) {
+    val header = row(text, 0);
+    val command = field(header, 3);
+    val lines = count(text, "\n");
+    if (lines < 2 || field(header, 0) != "GM1") { protocolError(state); return; }
+    val body = slice(text, "\n", 1, lines);
+    if (count(header, "\t") == 4 && field(header, 1) == "EVT" && field(header, 2) == "0") {
+        receiveEvent(state, command, body);
+        return;
+    }
+    if (count(header, "\t") != 5 || field(header, 1) != "RES" || state.active == "" ||
+        field(header, 2) != state.activeId || command != state.active) {
+        protocolError(state);
+        return;
+    }
+    val status = field(header, 4);
+    if (status == "ERR") { receiveError(state, command, body); return; }
+    if (status != "OK") { protocolError(state); return; }
+    if (readStream(command)) { receiveStream(state, body); return; }
+    if (command == "HELLO") {
+        if (lines != 2 || count(body, "\t") != 4 || !positive(field(body, 0)) ||
+            field(body, 2) != "GM1" || !compareUnsigned(field(body, 3), "0").ok) {
+            protocolError(state);
+            return;
+        }
+        clearRequest(state);
+        state.participant = field(body, 0);
+        state.displayName = field(body, 1);
+        state.serverTime = field(body, 3);
+        state.status = "ONLINE";
+        state.notice = "Connected.";
+        pump(state);
+        return;
+    }
+    if (command == state.pendingCommand) { receiveAck(state, command, body); return; }
+    protocolError(state);
+}
+
+fun createGroup(state: Session, text: String) {
+    if (text == "" || !validateField(text, 128).ok) {
+        state.notice = "Enter a valid group name (up to 128 bytes)."; return;
+    }
+    val map = setting(state, "map");
+    if (count(map, "\t") != 13) { state.notice = "Check the map settings in client.conf."; return; }
+    val time = unixTimeMs();
+    if (!time.ok) { state.notice = "Device time unavailable."; return; }
+    mutate(state, "CREATE_GROUP", "", "\t" + time.value + "\t" + text + "\t" + map);
+}
+
+fun timedMutation(state: Session, command: String, suffix: String) {
+    if (!state.subscribed || state.stale || state.closed) {
+        state.notice = "Open a writable group first.";
+        return;
+    }
+    val time = unixTimeMs();
+    if (!time.ok) { state.notice = "Device time unavailable."; return; }
+    mutate(state, command, state.group + "\t", "\t" + time.value + suffix);
+}
+fun saveDetection(state: Session, x: Int, y: Int, azimuth: Int, distance: Int, captured: String) {
+    if (!state.subscribed || state.stale || state.closed) {
+        state.notice = "Open a writable group first.";
+        return;
+    }
+    if (!compareUnsigned(captured, "0").ok) {
+        state.notice = "Invalid capture time.";
+        return;
+    }
+    if (x < -1000000 || x > 1000000 || y < -1000000 || y > 1000000 ||
+        azimuth < 0 || azimuth > 35999 || distance < 0 || distance > 1000000) {
+        state.notice = "Measurement out of range."; return;
+    }
+    mutate(state, "ADD_DETECTION", state.group + "\t", "\t" + field(state.map, 2) + "\t" + captured + "\t\t" +
+        formatInt(x) + "\t" + formatInt(y) + "\t" + formatInt(azimuth) + "\t" + formatInt(distance) + "\t\t");
+}
+
+fun joinGroup(state: Session, invitation: String) {
+    if (count(invitation, ":") != 5 || getField(invitation, ":", 0).value != "gonmap1") {
+        state.notice = "Enter the complete gonmap1: invitation."; return;
+    }
+    if (getField(invitation, ":", 1).value != setting(state, "address") ||
+        getField(invitation, ":", 2).value != setting(state, "port")) {
+        state.notice = "This invitation belongs to a different server."; return;
+    }
+    val group = getField(invitation, ":", 3).value;
+    val code = getField(invitation, ":", 4).value;
+    if (!positive(group) || !validateHex(code, 32).ok || utf8Size(code).value != 64) {
+        state.notice = "Invalid invitation.";
+        return;
+    }
+    val time = unixTimeMs();
+    if (!time.ok) { state.notice = "Device time unavailable."; return; }
+    mutate(state, "JOIN_GROUP", group + "\t", "\t" + time.value + "\t" + code);
+}
+
+fun renameGroup(state: Session, name: String) {
+    if (state.subscribed && !state.stale && !state.closed && name != "" && validateField(name, 128).ok) {
+        mutate(state, "UPDATE_GROUP", state.group + "\t", "\t" + state.stateVersion + "\t" + name);
+    }
+}
+
+fun revokeInvite(state: Session, id: String) {
+    if (state.subscribed && !state.stale && !state.closed && positive(id)) {
+        timedMutation(state, "REVOKE_INVITE", "\t" + id);
     }
 }
