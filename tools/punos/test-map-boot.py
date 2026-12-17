@@ -60,19 +60,12 @@ def boot(root, output, disk, restore):
         def rgb(x, y):
             offset = 3 * (1280 * y + x)
             return data[offset:offset+3].hex()
-        assert (rgb(867,502) == '1767de') == (label != 'waiting'), label
-        if label == 'preview':
-            assert rgb(847,449) == 'ff9324' and rgb(835,449) != 'e02836'
-        if label in ('saved','restored'):
-            assert rgb(835,449) == 'e02836', label
-        if label in ('zoom','north','east','recovered','back-manual'):
-            assert rgb(859,489) == 'e02836', label
-        if label in ('moved','stale'):
-            assert rgb(832,489) == 'e02836', label
-        if label in ('north','east','stale','recovered'):
-            assert (rgb(867,485) == '1767de') == (label == 'north'), label
-            assert (rgb(884,502) == '1767de') == (label == 'east'), label
-        print(label,flush=True)
+        centre_x, centre_y = 867, 456
+        assert (rgb(centre_x, centre_y) == '1767de') == (label != 'waiting'), label
+        if label in ('manual-north', 'manual-east', 'gnss-east', 'stale', 'recovered'):
+            assert (rgb(centre_x, centre_y - 17) == '1767de') == (label == 'manual-north'), label
+            assert (rgb(centre_x + 17, centre_y) == '1767de') == (label in ('manual-east', 'gnss-east')), label
+        print(label, flush=True)
     try:
         qmp('qmp_capabilities')
         deadline = time.monotonic() + 80
@@ -80,43 +73,44 @@ def boot(root, output, disk, restore):
             assert time.monotonic() < deadline and vm.poll() is None, serial.read_text()[-500:]
             time.sleep(.4)
         time.sleep(.6)
-        click(120,275)
+        click(120, 238)
         time.sleep(2)
         if not restore:
-            enter(120,350,'geo')
-            click(120,390)
+            enter(120, 300, 'geo')
+            click(300, 300)
             time.sleep(2)
-        enter(750,50,'59,938630')
-        enter(940,50,'30.314130')
-        click(1170,50)
+        enter(750, 50, '59,938630')
+        enter(940, 50, '30.314130')
+        click(1170, 50)
         shot('restored' if restore else 'manual')
         if not restore:
-            enter(550,110,'59.938880')
-            enter(750,110,'30.313830')
-            enter(945,110,'0')
-            enter(1150,110,'0')
-            click(570,150)
-            shot('preview')
-            click(850,150)
-            shot('saved',3)
-            click(100,695)
-            shot('zoom')
-            click(555,50)
+            for scale in (2, 5, 1):
+                click(560, 94)
+                shot(f'zoom-{scale}')
+            click(555, 50)
             shot('waiting')
-            with socket.create_connection(('127.0.0.1',19000)) as sock:
-                for label,lon,angle in [('north','03018.847800',0),('east','03018.847800',90),
-                                        ('moved','03018.907800',90)]:
+            click(555, 50)
+            with socket.create_connection(('127.0.0.1', 19000)) as sock:
+                fix = packet('GPGGA,123519,5956.317800,N,03018.847800,E,1,08,0.9,25.0,M,0.0,M,,')
+                def send_fix(heading=None):
+                    data = fix
+                    if heading is not None:
+                        data += packet(f'PMAG,100,200,1500,{heading}.00')
                     for _ in range(7):
-                        sock.sendall(packet(f'GPGGA,123519,5956.317800,N,{lon},E,1,08,0.9,25.0,M,0.0,M,,')
-                                     +packet(f'PMAG,100,200,1500,{angle}.00'))
+                        sock.sendall(data)
                         time.sleep(.4)
-                    shot(label,.05)
-                shot('stale',5)
-                for _ in range(6):
-                    sock.sendall(packet('GPGGA,123519,5956.317800,N,03018.847800,E,1,08,0.9,25.0,M,0.0,M,,'))
-                    time.sleep(.4)
-                shot('recovered',.1)
-            click(555,50)
+
+                send_fix(0)
+                shot('manual-north', .05)
+                send_fix(90)
+                shot('manual-east', .05)
+                click(555, 50)
+                send_fix(90)
+                shot('gnss-east', .05)
+                shot('stale', 5)
+                send_fix()
+                shot('recovered', .1)
+            click(555, 50)
             shot('back-manual')
         key('f12')
         assert vm.wait(timeout=30)==0

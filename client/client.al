@@ -12,16 +12,7 @@ class ClientView {
     var openedGroup: String = "";
     var seenNotice: String = "";
     var displayedText: String = "";
-    var previewGroup: String = "";
-    var previewMap: String = "";
-    var previewLatitudeE6: Int = 0;
-    var previewLongitudeE6: Int = 0;
-    var previewAzimuth: Int = 0;
-    var previewDistance: Int = 0;
-    var previewCaptured: String = "";
-    val photo: PhotoScreen;
-
-    constructor() { this.photo = PhotoScreen(); }
+    constructor() {}
 }
 
 class AppState {
@@ -36,7 +27,7 @@ class AppState {
     var generation: Int = 0;
     var fixPending: Bool = false;
     var timerPending: Bool = false;
-    var metresPerDivision: Int = 25;
+    var metresPerDivision: Int = 1;
     var heading: String = "";
     var currentTicket: Int = 0;
     var nextTicket: Int = 0;
@@ -55,49 +46,35 @@ fun input(state: AppState, id: Int): String {
 }
 
 fun accessProgress(state: AppState): String {
-    if (state.view.connecting || state.session.status == "CONNECTING") { return "Connecting to server..."; }
-    if (state.session.active == "HELLO") { return "Connected to server. Waiting for sign-in."; }
-    if (state.session.active == "CREATE_GROUP") { return "Creating group. Waiting for server."; }
-    if (state.session.active == "JOIN_GROUP") { return "Joining group. Waiting for server."; }
+    if (state.view.connecting || state.session.status == "CONNECTING") { return "Подключение к серверу..."; }
+    if (state.session.active == "HELLO") { return "Проверка данных для входа..."; }
+    if (state.session.active == "CREATE_GROUP") { return "Создание группы..."; }
+    if (state.session.active == "JOIN_GROUP") { return "Вступление в группу..."; }
     if (state.session.active == "OPEN_GROUP") {
-        if (state.session.group == state.view.restoringGroup) { return "Restoring last group #" + state.session.group + "..."; }
-        return "Opening group #" + state.session.group + "...";
+        if (state.session.group == state.view.restoringGroup) { return "Восстановление группы " + state.session.group + "..."; }
+        return "Открытие группы " + state.session.group + "...";
     }
     return "";
 }
 
-fun pointStatus(state: AppState): String {
-    val session = state.session;
-    if (session.active == "ADD_DETECTION" || session.active == "REPLAY_LEGACY_DETECTION") { return "Point: waiting for server\n"; }
-    if (hasPointPreview(state)) {
-        if (state.view.previewCaptured != "") { return "Sample: selected point ready\n"; }
-        return "Point: preview ready\n";
-    }
-    if (session.lastCommand != "ADD_DETECTION" && session.lastCommand != "REPLAY_LEGACY_DETECTION") { return ""; }
-    if (session.lastOutcome == "ACK" && field(session.lastResult, 0) == session.group) { return "Point: saved\n"; }
-    if ((session.pendingCommand != "ADD_DETECTION" && session.pendingCommand != "REPLAY_LEGACY_DETECTION") || field(session.pendingBody, 0) != session.group) { return ""; }
-    if (session.lastOutcome == "NOT_SAVED") { return "Point: rejected\n"; }
-    return "Point: outcome unknown\n";
-}
-
 fun mapHeader(state: AppState): String {
-    if (state.session.group == "") { return "Choose a group\n"; }
+    if (state.session.group == "") { return "Создайте группу или вступите в неё\n"; }
     var title = state.session.title;
-    if (title == "") { title = "Group #" + state.session.group; }
-    var status = "Connect or synchronize to load map";
-    if (state.session.active == "OPEN_GROUP" || state.session.active == "SYNC") { status = "Loading map..."; }
+    if (title == "") { title = "Группа " + state.session.group; }
+    var status = "Подключитесь для загрузки карты";
+    if (state.session.active == "OPEN_GROUP" || state.session.active == "SYNC") { status = "Загрузка карты..."; }
     if (state.session.map != "") {
-        var source = "Last confirmed map";
-        if (state.session.cachedSnapshot) { source = "Last saved snapshot"; }
+        var source = "Последняя полученная карта";
+        if (state.session.cachedSnapshot) { source = "Сохранённая копия карты"; }
         if (!state.session.subscribed || state.session.stale) {
             if (state.session.active == "OPEN_GROUP" || state.session.active == "SYNC") { status = status + "\n" + source; }
             else {
-                if (state.session.status != "ONLINE") { status = "Offline | " + source; }
-                else { status = "Out of date | " + source; }
+                if (state.session.status != "ONLINE") { status = "Нет связи / " + source; }
+                else { status = "Данные устарели / " + source; }
             }
         } else {
-            if (state.session.points == "") { status = "Group map is empty"; }
-            else { status = "Map up to date"; }
+            if (state.session.points == "") { status = "На карте группы пока нет точек"; }
+            else { status = "Карта обновлена"; }
         }
     }
     return title + "\n" + status + "\n";
@@ -106,7 +83,7 @@ fun mapHeader(state: AppState): String {
 fun displayPage(state: AppState) {
     val progress = accessProgress(state);
     if (progress != "") {
-        setWindowText(state, positionStatus(state) + mapHeader(state) + progress + "\n" + pointStatus(state) + state.view.plotNote);
+        setWindowText(state, positionStatus(state) + mapHeader(state) + progress + "\n" + state.view.plotNote);
         return;
     }
     val total = count(state.view.output, "\n");
@@ -116,9 +93,9 @@ fun displayPage(state: AppState) {
     if (plot != "") { plot = plot + "\n"; }
     var footer = "";
     if (total > 3) {
-        footer = "\nText " + formatInt(state.view.page + 1) + "/" + formatInt((total + 2) / 3);
+        footer = "\nТекст " + formatInt(state.view.page + 1) + "/" + formatInt((total + 2) / 3);
     }
-    setWindowText(state, positionStatus(state) + mapHeader(state) + pointStatus(state) + plot + groupActionSummary(state) +
+    setWindowText(state, positionStatus(state) + mapHeader(state) + plot + groupActionSummary(state) +
         slice(state.view.output, "\n", state.view.page * 3, end) + footer);
 }
 fun setOutput(state: AppState, message: String) {
@@ -145,90 +122,73 @@ fun connectFromScreen(state: AppState) {
     if (state.session.locked) { return; }
     state.view.connecting = true;
     state.view.restoringGroup = state.session.group;
-    show(state, "Connecting to " + endpoint(state.session) + "...");
+    show(state, "Подключение к " + endpoint(state.session) + "...");
     connectSession(state.session);
     state.view.connecting = false;
 }
 
-fun accessErrorReason(code: String): String {
-    if (code == "unauthenticated") { return "Server rejected this client's credentials."; }
-    if (code == "invalid_invite") { return "Invitation is invalid or was revoked."; }
-    if (code == "membership_inactive" || code == "forbidden") { return "You no longer have access to this group."; }
-    if (code == "group_not_found") { return "Group was not found."; }
-    if (code == "group_closed") { return "Group is closed."; }
-    if (code == "server_busy") { return "Server is busy. Try again shortly."; }
-    if (code == "storage_error") { return "Server could not access its storage."; }
-    if (code == "legacy_detection_not_saved") { return "Старая точка не сохранена. Отмените операцию и введите координаты."; }
-    if (code == "invalid_time") { return "Check the device clock."; }
-    return "Server rejected the request (" + code + ").";
-}
-
 fun sessionMessage(session: Session): String {
     if (session.storageWarning != "") { return session.storageWarning; }
-    if (session.status == "AUTH_FAILED") { return "Sign-in failed. Check this client's credentials."; }
-    if (session.notice == "Group access ended.") {
-        return "Group access ended. Create a group or enter an invitation.";
-    }
-    if (session.lastOutcome == "ACK" && session.notice == "Saved: " + session.lastCommand) {
+    if (session.status == "AUTH_FAILED") { return "Проверьте данные для входа на сервер."; }
+    if (session.lastOutcome == "ACK" && session.notice == "Сохранено " + session.lastCommand) {
         if (session.lastCommand == "CREATE_INVITE") {
-            return "Invitation ID: " + field(session.lastResult, 2) + "\n" + field(session.lastResult, 6);
+            return "Приглашение " + field(session.lastResult, 2) + "\n" + field(session.lastResult, 6);
         }
-        if (session.lastCommand == "ADD_DETECTION" || session.lastCommand == "REPLAY_LEGACY_DETECTION") { return "Point ID: " + field(session.lastResult, 3); }
-        if (session.lastCommand == "UPDATE_GROUP") { return "Group renamed."; }
+        if (session.lastCommand == "CREATE_GROUP") { return "Группа создана."; }
+        if (session.lastCommand == "JOIN_GROUP") { return "Вы вступили в группу."; }
+        if (session.lastCommand == "ADD_DETECTION" || session.lastCommand == "REPLAY_LEGACY_DETECTION") {
+            return "Подтверждена точка " + field(session.lastResult, 3) + ".";
+        }
+        if (session.lastCommand == "UPDATE_GROUP") { return "Группа переименована."; }
         if (session.lastCommand == "REVOKE_INVITE") {
-            return "Revoked invitation #" + field(session.lastResult, 2) + ".";
+            return "Приглашение " + field(session.lastResult, 2) + " отозвано.";
         }
-        if (session.lastCommand == "LEAVE_GROUP") { return "Left the group."; }
-        if (session.lastCommand == "CLOSE_GROUP") { return "Group closed."; }
+        if (session.lastCommand == "LEAVE_GROUP") { return "Вы вышли из группы."; }
+        if (session.lastCommand == "CLOSE_GROUP") { return "Группа закрыта."; }
     }
-    if (session.lastOutcome == "NOT_SAVED" && session.notice == field(session.lastResult, 0) + " / NOT_SAVED") {
-        return accessErrorReason(field(session.lastResult, 0)) + "\nUse 'discard' to edit and submit again.";
+    if (session.canDiscard && session.notice != "") {
+        return session.notice + "\nЧтобы сбросить отказ, введите \"сбросить\".";
     }
-    if (session.notice == "Connected.") { return "Signed in. Server time: " + session.serverTime; }
     return session.notice;
 }
 
 fun submitGroupForm(state: AppState, text: String, join: Bool) {
     if (state.session.active != "") {
-        if (accessProgress(state) == "") { show(state, "Wait for the current request to finish."); }
+        if (accessProgress(state) == "") { show(state, "Дождитесь ответа на текущий запрос."); }
         return;
     }
-    if (state.session.status != "ONLINE") { show(state, "Connect to the server first."); return; }
+    if (state.session.status != "ONLINE") { show(state, "Подключитесь к серверу."); return; }
     if (join) { joinGroup(state.session, text); }
     else { createGroup(state.session, text); }
 }
 
 fun groupActionSummary(state: AppState): String {
-    if (state.session.group != "" && state.session.closed) { return "Map is read only\n"; }
-    if (!state.session.subscribed) { return ""; }
-    val role = state.session.role;
-    if (role == "1") { return "Owner | Invitations, rename, close\nGroup field: name or invitation ID\n"; }
-    if (role == "2") { return "Member | Leave group\n"; }
-    return "Group actions | Waiting for role\n";
+    if (state.session.closed) { return "Карта доступна для просмотра\n"; }
+    return "";
 }
 
 fun memberRoleName(role: String): String {
-    if (role == "1") { return "Owner"; }
-    if (role == "2") { return "Member"; }
-    return "Unknown role";
+    if (role == "1") { return "Владелец"; }
+    if (role == "2") { return "Участник"; }
+    return "Неизвестная роль";
 }
 
 fun showMembers(state: AppState) {
     val session = state.session;
-    var text = "Members:"; var i = 0; var shown = 0;
+    var text = "Участники"; var i = 0; var shown = 0;
     val total = count(session.members, "\n");
     while (i < total) {
         val member = row(session.members, i);
         if (field(member, 4) == "") {
             text = text + "\n" + field(member, 1) + " - " + memberRoleName(field(member, 2));
-            if (field(member, 0) == session.participant) { text = text + " (you)"; }
+            if (field(member, 0) == session.participant) { text = text + " (вы)"; }
             shown = shown + 1;
         }
         i = i + 1;
     }
     if (shown == 0) {
-        if (session.membersVersion == "") { text = "Loading members..."; }
-        else { text = text + "\nNo active members."; }
+        if (session.membersVersion == "") { text = "Загрузка списка участников..."; }
+        else { text = text + "\nНет активных участников."; }
     }
     state.view.showingMembers = true;
     state.view.showingMap = false;
@@ -236,7 +196,7 @@ fun showMembers(state: AppState) {
 }
 
 fun openMembers(state: AppState) {
-    if (!state.session.subscribed) { show(state, "Open a group first."); return; }
+    if (!state.session.subscribed) { show(state, "Сначала откройте группу."); return; }
     showMembers(state);
     refreshMembers(state.session);
 }
@@ -244,15 +204,15 @@ fun openMembers(state: AppState) {
 fun allowGroupAction(state: AppState, command: String): Bool {
     val session = state.session;
     if (!session.subscribed || session.stale || session.closed) {
-        show(state, "Open a writable group first."); return false;
+        show(state, "Откройте группу с правом изменений."); return false;
     }
-    if (session.role == "") { show(state, "Open Members to reload your group role."); return false; }
+    if (session.role == "") { show(state, "Нажмите \"Участники\", чтобы обновить свою роль."); return false; }
     if (command == "LEAVE_GROUP") {
         if (session.role == "2") { return true; }
-        show(state, "The owner can close the group."); return false;
+        show(state, "Владелец может закрыть группу командой \"закрыть\"."); return false;
     }
     if (session.role == "1") { return true; }
-    show(state, "This action is available to the group owner."); return false;
+    show(state, "Это действие доступно владельцу группы."); return false;
 }
 
 fun groupCommand(state: AppState, command: String) {
@@ -262,14 +222,14 @@ fun groupCommand(state: AppState, command: String) {
 fun renameFromScreen(state: AppState, name: String) {
     if (!allowGroupAction(state, "UPDATE_GROUP")) { return; }
     if (name == "" || !validateField(name, 128).ok) {
-        show(state, "Enter a new group name (up to 128 bytes)."); return;
+        show(state, "Введите новое название группы (до 128 байт)."); return;
     }
     renameGroup(state.session, name);
 }
 
 fun revokeFromScreen(state: AppState, id: String) {
     if (!allowGroupAction(state, "REVOKE_INVITE")) { return; }
-    if (!positive(id)) { show(state, "Enter the invitation ID."); return; }
+    if (!positive(id)) { show(state, "Введите номер приглашения."); return; }
     revokeInvite(state.session, id);
 }
 
@@ -280,7 +240,7 @@ fun mapCoordinates(state: AppState): String {
     while (i < end) {
         val point = row(state.session.points, i);
         if (point == "") { return text; }
-        text = append(text, "#" + field(point, 0) + ": " + degrees(number(field(point, 3))) + ", " + degrees(number(field(point, 4))));
+        text = append(text, "Точка " + field(point, 0) + " / " + degrees(number(field(point, 3))) + ", " + degrees(number(field(point, 4))));
         i = i + 1;
     }
     return text;
@@ -293,12 +253,6 @@ fun render(state: AppState) {
     setOutput(state, mapCoordinates(state));
 }
 
-fun clearPointPreview(state: AppState) {
-    state.view.previewGroup = "";
-    state.view.previewCaptured = "";
-    clearPhotoResult(state);
-}
-
 fun refreshView(state: AppState) {
     val session = state.session;
     if (state.view.plottedGroup != session.group) {
@@ -306,15 +260,8 @@ fun refreshView(state: AppState) {
         state.view.plotPage = 0;
         state.view.showingMembers = false;
         state.view.showingMap = true;
-        clearPointPreview(state);
         session.mapDirty = true;
     }
-    if (state.view.previewGroup != "" && !hasPointPreview(state)) {
-        clearPointPreview(state);
-        state.view.showingMap = !state.view.showingMembers;
-        session.mapDirty = true;
-    }
-
     val redraw = session.mapDirty;
     if (redraw) { session.mapDirty = false; plotMap(state); }
     val message = sessionMessage(session);
@@ -326,7 +273,7 @@ fun refreshView(state: AppState) {
         state.view.showingMap = true;
         if (session.group == state.view.restoringGroup) {
             state.view.restoringGroup = "";
-            setOutput(state, "Restored last group #" + session.group + "\n" + mapCoordinates(state));
+            setOutput(state, "Восстановлена группа " + session.group + "\n" + mapCoordinates(state));
         } else { setOutput(state, mapCoordinates(state)); }
         return;
     }
@@ -336,247 +283,90 @@ fun refreshView(state: AppState) {
     displayPage(state);
 }
 
+fun handleGroupCommand(state: AppState) {
+    val text = input(state, 1);
+    val action = getField(text, " ", 0);
+    if (!action.ok) { return; }
+    val argument = slice(text, " ", 1, count(text, " "));
+    if (action.value == "открыть") {
+        if (positive(argument)) { openGroup(state.session, argument); }
+        else { show(state, "Введите номер группы."); }
+        return;
+    }
+    if (action.value == "переименовать") { renameFromScreen(state, argument); return; }
+    if (action.value == "отозвать") { revokeFromScreen(state, argument); return; }
+    if (action.value == "выйти") { groupCommand(state, "LEAVE_GROUP"); return; }
+    if (action.value == "закрыть") { groupCommand(state, "CLOSE_GROUP"); return; }
+    if (action.value == "сбросить") { discardOperation(state.session); return; }
+    if (action.value == "повторить") { retryOperation(state.session); return; }
+    if (action.value == "обновить") { synchronize(state.session); return; }
+    show(state, "открыть, переименовать, отозвать, выйти, закрыть, обновить, повторить, сбросить, дальше");
+}
+
 fun handleButton(state: AppState, buttonId: Int) {
-    if (buttonId == 12) { state.view.page = state.view.page + 1; displayPage(state); return; }
-    state.session.notice = "";
-    state.view.seenNotice = "";
+    if (buttonId == 11 && input(state, 1) == "дальше") {
+        state.view.page = state.view.page + 1;
+        displayPage(state);
+        return;
+    }
     if (buttonId == 30) { switchPositionMode(state); return; }
     if (buttonId == 33) { applyManualPosition(state, input(state, 31), input(state, 32)); return; }
-    if (buttonId == 13 && state.session.map == "") { return; }
+    if (buttonId == 14) { cycleMapScale(state); return; }
     if (buttonId == 13) {
-        state.view.showingMembers = false;
-        state.view.plotPage = state.view.plotPage + 1; render(state); return;
-    }
-    if (buttonId == 14) {
-        var scale = 10;
-        if (state.metresPerDivision == 10) { scale = 25; }
-        if (state.metresPerDivision == 25) { scale = 100; }
-        if (state.metresPerDivision == 100) { scale = 250; }
-        state.metresPerDivision = scale;
-        plotMap(state); return;
+        if (row(state.session.points, 256) != "") {
+            state.view.plotPage = state.view.plotPage + 1;
+            render(state);
+        }
+        return;
     }
     if (buttonId == 2) { connectFromScreen(state); return; }
     if (state.session.locked) { return; }
-    if (buttonId == 11) {
-        val text = input(state, 1); val action = getField(text, " ", 0);
-        if (!action.ok) { return; }
-        if (action.value == "next") { state.view.page = state.view.page + 1; displayPage(state); return; }
-        if (action.value == "open") {
-            val group = getField(text, " ", 1);
-            if (group.ok && compareUnsigned(group.value, "0").ok && compareUnsigned(group.value, "0").value > 0) {
-                openGroup(state.session, group.value);
-            }
-            return;
-        }
-        if (action.value == "detect") { addDetection(state, text); return; }
-        if (action.value == "rename") { renameFromScreen(state, slice(text, " ", 1, count(text, " "))); return; }
-        if (action.value == "revoke") { revokeFromScreen(state, slice(text, " ", 1, count(text, " "))); return; }
-        if (action.value == "members") { handleButton(state, 7); return; }
-        if (action.value == "invite") { handleButton(state, 8); return; }
-        if (action.value == "leave") { handleButton(state, 9); return; }
-        if (action.value == "close") { handleButton(state, 10); return; }
-        if (action.value == "discard") { discardOperation(state.session); return; }
-        if (action.value == "retry") { retryOperation(state.session); return; }
-        if (action.value == "create") {
-            submitGroupForm(state, slice(text, " ", 1, count(text, " ")), false); return;
-        }
-        if (getField(text, ":", 0).ok && getField(text, ":", 0).value == "gonmap1") {
-            submitGroupForm(state, text, true); return;
-        }
-        show(state, "Commands: create NAME | gonmap1:... | members | invite | leave | close | discard"); return;
-    }
-    if (buttonId == 3) { submitGroupForm(state, input(state, 15), false); return; }
-    if (buttonId == 4) { submitGroupForm(state, input(state, 16), true); return; }
-    if (buttonId == 5) { retryOperation(state.session); return; }
-    if (buttonId == 6) { synchronize(state.session); return; }
+    state.session.notice = "";
+    state.view.seenNotice = "";
+    if (buttonId == 3) { submitGroupForm(state, input(state, 15), false); }
+    if (buttonId == 4) { submitGroupForm(state, input(state, 16), true); }
     if (buttonId == 7) { openMembers(state); }
     if (buttonId == 8) { groupCommand(state, "CREATE_INVITE"); }
-    if (buttonId == 9) { groupCommand(state, "LEAVE_GROUP"); }
-    if (buttonId == 10) { groupCommand(state, "CLOSE_GROUP"); }
-    if (buttonId == 18) { renameFromScreen(state, input(state, 17)); }
-    if (buttonId == 19) { revokeFromScreen(state, input(state, 17)); }
-    if (buttonId == 24) { previewPointForm(state); }
-    if (buttonId == 25) { confirmPointForm(state); }
-    if (buttonId == 26) { cancelPointPreview(state); }
-    if (buttonId == 27) { nextPhotoScenario(state); }
-    if (buttonId == 28) { processPhotoSample(state); }
-    if (buttonId == 29) { nextPhotoPoint(state); }
+    if (buttonId == 11) { handleGroupCommand(state); }
 }
 
 fun main() {
     val config = readText("client.conf");
-    if (!config.ok) { println("Missing client.conf: " + config.errorMessage); return; }
+    if (!config.ok) { println("Не удалось прочитать client.conf."); return; }
     if (count(field(find(config.value, "stable_id"), 1), "\n") > 1 ||
         !validateField(field(find(config.value, "stable_id"), 1), 256).ok ||
         field(find(config.value, "stable_id"), 1) == "" ||
         !validateField(field(find(config.value, "display_name"), 1), 128).ok ||
         field(find(config.value, "display_name"), 1) == "" || field(find(config.value, "credential"), 1) == "") {
-        println("Invalid identity configuration."); return;
+        println("Проверьте данные клиента в client.conf."); return;
     }
-    val window = openWindow("Tactical client");
-    if (!window.ok) { println(window.errorMessage); return; }
+    val window = openWindow("Общая карта");
+    if (!window.ok) { println("Не удалось открыть окно карты."); return; }
     val session = Session(config.value);
     loadSession(session);
     val state = AppState(window.value, session);
-    addTextInput(state.window, 1);
-    addButton(state.window, 2, "Connect / reconnect");
-    addButton(state.window, 11, "Run advanced command");
+    addButton(state.window, 2, "Подключиться");
     addTextInput(state.window, 15);
-    addButton(state.window, 3, "Create group (name above)");
+    addButton(state.window, 3, "Создать группу");
     addTextInput(state.window, 16);
-    addButton(state.window, 4, "Join group (invitation above)");
-    addButton(state.window, 7, "Members");
-    addButton(state.window, 8, "Get invitation");
-    addButton(state.window, 6, "Synchronize map");
-    addButton(state.window, 13, "Next 256 points");
-    addButton(state.window, 14, "Масштаб");
-    addButton(state.window, 12, "Next text page");
-    addButton(state.window, 5, "Retry pending op");
-    addTextInput(state.window, 17);
-    addButton(state.window, 18, "Rename group");
-    addButton(state.window, 19, "Revoke invite");
-    addButton(state.window, 9, "Leave group");
-    addButton(state.window, 10, "Close group");
-    addTextInput(state.window, 20);
-    addTextInput(state.window, 21);
-    addTextInput(state.window, 22);
-    addTextInput(state.window, 23);
-    addButton(state.window, 24, "Цель - Предпросмотр");
-    addButton(state.window, 25, "Save point");
-    addButton(state.window, 26, "Cancel preview");
-    addButton(state.window, 27, "Next scenario");
-    addButton(state.window, 28, "Process sample");
-    addButton(state.window, 29, "Next result");
-    addButton(state.window, 30, "Источник позиции");
+    addButton(state.window, 4, "Вступить");
+    addButton(state.window, 7, "Участники");
+    addButton(state.window, 8, "Пригласить");
+    addTextInput(state.window, 1);
+    addButton(state.window, 11, "Выполнить");
+    addButton(state.window, 30, "Источник");
     addTextInput(state.window, 31);
     addTextInput(state.window, 32);
     addButton(state.window, 33, "Применить");
-    if (session.group == "") { session.notice = "Connect, then create or join a group."; }
-    else { session.notice = "Connect to restore group #" + session.group + "."; }
+    addButton(state.window, 14, "Масштаб");
+    addButton(state.window, 13, "Страница карты");
+    if (session.group == "") { session.notice = "Подключитесь и создайте группу или вступите по приглашению."; }
+    else { session.notice = "Подключитесь, чтобы открыть последнюю группу."; }
     plotMap(state);
     refreshView(state);
     bindAppState(state);
     if (!setAppTimer(1000).ok) { show(state, "Таймер недоступен"); }
     println("GM2 CLIENT READY");
-}
-
-fun canEnterPoint(state: AppState): Bool {
-    if (state.session.status != "ONLINE" || !state.session.subscribed || state.session.closed || state.session.stale) {
-        show(state, "Open and synchronize a writable group first."); return false;
-    }
-    if (state.session.pendingCommand != "") {
-        show(state, "Resolve the pending operation first."); return false;
-    }
-    return true;
-}
-
-fun hasPointPreview(state: AppState): Bool {
-    return state.view.previewGroup != "" && state.view.previewGroup == state.session.group &&
-        state.view.previewMap == state.session.map && state.session.subscribed && !state.session.closed;
-}
-
-fun cancelPointPreview(state: AppState) {
-    val redraw = state.view.previewGroup != "";
-    clearPointPreview(state);
-    if (redraw) { render(state); }
-}
-
-fun pointFormError(state: AppState, message: String) {
-    cancelPointPreview(state);
-    show(state, message);
-}
-
-fun preparePointPreview(state: AppState, x: Int, y: Int, azimuth: Int, distance: Int, captured: String): Bool {
-    if (azimuth < 0 || azimuth > 35999) {
-        pointFormError(state, "Azimuth must be between 0 and 35999 cdeg."); return false;
-    }
-    if (distance < 0 || distance > 1000000) {
-        pointFormError(state, "Distance must be between 0 and 1000000 mm."); return false;
-    }
-    if (x < -90000000 || x > 90000000 || y < -180000000 || y > 180000000) {
-        pointFormError(state, "Координаты вне диапазона WGS 84"); return false;
-    }
-    state.view.previewGroup = state.session.group;
-    state.view.previewMap = state.session.map;
-    state.view.previewLatitudeE6 = x; state.view.previewLongitudeE6 = y;
-    state.view.previewAzimuth = azimuth; state.view.previewDistance = distance;
-    state.view.previewCaptured = captured;
-    plotMap(state);
-    return hasPointPreview(state) && state.view.previewCaptured == captured &&
-        state.view.previewLatitudeE6 == x && state.view.previewLongitudeE6 == y;
-}
-
-fun previewPointForm(state: AppState) {
-    if (!canEnterPoint(state)) { return; }
-    val x = decimalE6(input(state, 20), 90000000);
-    val y = decimalE6(input(state, 21), 180000000);
-    val azimuth = parseInt(input(state, 22));
-    val distance = parseInt(input(state, 23));
-    if (!x.ok) { pointFormError(state, "Широта цели от -90 до 90, до 6 знаков"); return; }
-    if (!y.ok) { pointFormError(state, "Долгота цели от -180 до 180, до 6 знаков"); return; }
-    if (!azimuth.ok) { pointFormError(state, "Enter an integer azimuth in cdeg."); return; }
-    if (!distance.ok) { pointFormError(state, "Enter an integer distance in millimeters."); return; }
-    clearPhotoResult(state);
-    if (preparePointPreview(state, x.value, y.value, azimuth.value, distance.value, "")) {
-        show(state, "Preview: " + degrees(x.value) + ", " + degrees(y.value) + "\n" +
-            "Press Save point to submit.");
-    }
-}
-
-fun manualFieldsMatchPreview(state: AppState): Bool {
-    val x = decimalE6(input(state, 20), 90000000);
-    val y = decimalE6(input(state, 21), 180000000);
-    val azimuth = parseInt(input(state, 22));
-    val distance = parseInt(input(state, 23));
-    return x.ok && y.ok && azimuth.ok && distance.ok &&
-        x.value == state.view.previewLatitudeE6 && y.value == state.view.previewLongitudeE6 &&
-        azimuth.value == state.view.previewAzimuth && distance.value == state.view.previewDistance;
-}
-
-fun confirmPointForm(state: AppState) {
-    if (!canEnterPoint(state)) { return; }
-    if (state.session.active != "") { show(state, "Wait for the current request to finish."); return; }
-    if (!hasPointPreview(state)) { show(state, "Preview or select a point first."); return; }
-    var captured = state.view.previewCaptured;
-    if (captured == "" && !manualFieldsMatchPreview(state)) {
-        pointFormError(state, "Fields changed. Preview the point again."); return;
-    }
-    if (captured == "") {
-        val time = unixTimeMs();
-        if (!time.ok) { show(state, "Device time unavailable."); return; }
-        captured = time.value;
-    }
-    val group = state.session.group;
-    val map = state.session.map;
-    val x = state.view.previewLatitudeE6; val y = state.view.previewLongitudeE6;
-    val azimuth = state.view.previewAzimuth; val distance = state.view.previewDistance;
-    state.view.previewGroup = "";
-    state.view.previewCaptured = "";
-    clearPhotoResult(state);
-    plotMap(state);
-    if (state.session.group != group || state.session.map != map) { return; }
-    if (!canEnterPoint(state)) { return; }
-    saveDetection(state.session, x, y, azimuth, distance, captured);
-}
-
-// Keep the command entry point for the development viewer.
-fun addDetection(state: AppState, text: String) {
-    if (!state.session.subscribed || state.session.closed || (count(text, " ") != 5 && count(text, " ") != 6)) {
-        show(state, "detect LATITUDE LONGITUDE AZIMUTH_CDEG DISTANCE_MM [CAPTURED_AT_MS] (open group only)"); return;
-    }
-    val x = decimalE6(getField(text, " ", 1).value, 90000000); val y = decimalE6(getField(text, " ", 2).value, 180000000);
-    val azimuth = parseInt(getField(text, " ", 3).value); val distance = parseInt(getField(text, " ", 4).value);
-    var captured = "";
-    if (count(text, " ") == 6) { captured = getField(text, " ", 5).value; }
-    else {
-        val time = unixTimeMs();
-        if (!time.ok) { show(state, "Device time unavailable."); return; }
-        captured = time.value;
-    }
-    if (!x.ok || !y.ok || !azimuth.ok || !distance.ok || !compareUnsigned(captured, "0").ok) {
-        show(state, "Invalid measurement."); return;
-    }
-    saveDetection(state.session, x.value, y.value, azimuth.value, distance.value, captured);
 }
 
 // As in the GM2 server, reserve the ticket within the first GVM quantum.
@@ -615,7 +405,7 @@ fun onConnectionClosed(state: AppState, connection: ConnectionRef, reason: Int) 
     waitTurn(state, ticket);
     val key = connectionKey(connection);
     if (key.ok && key.value == state.session.connection) {
-        scheduleReconnect(state.session, "Connection closed.");
+        scheduleReconnect(state.session, "Соединение закрыто.");
         refreshView(state);
     }
     state.currentTicket = (ticket + 1) % 2147483647;
@@ -624,14 +414,11 @@ fun onConnectionClosed(state: AppState, connection: ConnectionRef, reason: Int) 
 fun onAppTimer(state: AppState, nowMs: String) {
     if (state.timerPending) { return; }
     state.timerPending = true;
-    pollPosition(state);
     val heading = getDeviceHeading();
     val ticket = state.nextTicket;
     state.nextTicket = (ticket + 1) % 2147483647;
     waitTurn(state, ticket);
-    var direction = "";
-    if (heading.ok && heading.value >= 0 && heading.value < 36000) { direction = formatInt(heading.value); }
-    if (state.heading != direction) { state.heading = direction; plotMap(state); }
+    if (acceptHeading(state, heading.ok, heading.value)) { plotMap(state); }
     val time = parseInt(nowMs);
     if (time.ok) { tickSession(state.session, time.value); }
     else {
@@ -643,6 +430,7 @@ fun onAppTimer(state: AppState, nowMs: String) {
         tickSession(state.session, next);
     }
     refreshView(state);
-    state.timerPending = false;
     state.currentTicket = (ticket + 1) % 2147483647;
+    pollPosition(state);
+    state.timerPending = false;
 }

@@ -1,7 +1,7 @@
 /* Application-specific style, compiled into the native tactical profile. */
 static bool dashboard_window(const IoWindow *w)
 {
-    return platform_text_equals(&w->title, "Tactical client");
+    return platform_text_equals(&w->title, "Общая карта");
 }
 
 bool dashboard_gnss(const IoWindow *w)
@@ -25,31 +25,25 @@ static bool dashboard_layout(IoWindow *w, usize count)
     u32 width = w->configure.width;
     u32 split = width * 36 / 100;
     u32 right = width - split;
-    if (count > 33 || split < 32 || right < 32) return false;
-    /* The first seven widgets occupy full rows. Group controls follow in pairs. */
+    if (count > 15 || split < 32 || right < 32) return false;
+    u32 panel = split - 12;
     for (usize n = 0; n < w->widgetCount; ++n) {
         IoWidget *widget = &w->widgets[n];
-        i32 id = widget->id;
-        if (id >= 0 && id < 20) {
-            static const u8 cells[] = {0,0,0,0,0,10,6,0,1,4,5,0,9,7,8,0,0,0,2,3};
-            if (n < 7 || id == 17)
-                widget->rect = dashboard_cell(8, split - 12, 1, 0, 222 + 38 * (id == 17 ? 7 : n));
-            else {
-                u32 cell = cells[id];
-                widget->rect = dashboard_cell(8, split - 12, 2, cell % 2, 526 + 38 * (cell / 2));
-            }
-        } else if (id >= 30 && id <= 33) {
-            widget->rect = dashboard_cell(split, right, 4, id - 30, 34);
-            if (right >= 640) {
-                if (id == 30) widget->rect.width += 20;
-                if (id == 31) { widget->rect.x += 20; widget->rect.width -= 20; }
-            }
-        } else if (id >= 20 && id <= 23) {
-            widget->rect = dashboard_cell(split, right, 4, id - 20, 98);
-        } else if (id <= 26) {
-            widget->rect = dashboard_cell(split, right, 3, id - 24, 136);
-        } else if (id <= 29) {
-            widget->rect = dashboard_cell(split, right, 3, id - 27, 174);
+        switch (widget->id) {
+        case 2: widget->rect = dashboard_cell(8, panel, 1, 0, 222); break;
+        case 15: widget->rect = dashboard_cell(8, panel, 2, 0, 284); break;
+        case 3: widget->rect = dashboard_cell(8, panel, 2, 1, 284); break;
+        case 16: widget->rect = dashboard_cell(8, panel, 2, 0, 346); break;
+        case 4: widget->rect = dashboard_cell(8, panel, 2, 1, 346); break;
+        case 7: widget->rect = dashboard_cell(8, panel, 2, 0, 390); break;
+        case 8: widget->rect = dashboard_cell(8, panel, 2, 1, 390); break;
+        case 1: widget->rect = dashboard_cell(8, panel, 2, 0, 452); break;
+        case 11: widget->rect = dashboard_cell(8, panel, 2, 1, 452); break;
+        case 30: case 31: case 32: case 33:
+            widget->rect = dashboard_cell(split, right, 4, widget->id - 30, 34);
+            break;
+        case 14: widget->rect = dashboard_cell(split, right, 3, 0, 78); break;
+        case 13: widget->rect = dashboard_cell(split, right, 3, 1, 78); break;
         }
     }
     return true;
@@ -91,27 +85,24 @@ static void dashboard_render(IoWindow *w, UiMappedBuffer *m)
     if (split < 32 || m->width - split < 32) return;
     io_ui_box(m, (GuiRect){0,0,m->width,m->height}, 0xf3f6fb);
     text(m, &w->text, (GuiRect){8,8,split - 18,208}, false);
-    if (m->height > 220)
-        io_map_render(&w->map, m, (GuiRect){(i32)split,212,m->width - split - 6,m->height - 220});
-    char *labels[] = {"Широта цели", "Долгота цели", "Азимут, cdeg", "Дальность, мм"};
-    dashboard_label(m, dashboard_cell(split, m->width - split, 4, 0, 10), "Моя позиция");
-    GuiRect lat_label = dashboard_cell(split, m->width - split, 4, 1, 10);
-    if (m->width - split >= 640) { lat_label.x += 20; lat_label.width -= 20; }
-    dashboard_label(m, lat_label, "Широта ±90");
-    dashboard_label(m, dashboard_cell(split, m->width - split, 4, 2, 10), "Долгота ±180");
+    if (m->height > 128)
+        io_map_render(&w->map, m, (GuiRect){(i32)split,120,m->width - split - 6,m->height - 128});
+    dashboard_label(m, dashboard_cell(8, split - 12, 1, 0, 262), "Название группы");
+    dashboard_label(m, dashboard_cell(8, split - 12, 1, 0, 324), "Код приглашения");
+    dashboard_label(m, dashboard_cell(8, split - 12, 1, 0, 430), "Команда группы");
+    u32 right = m->width - split;
+    dashboard_label(m, dashboard_cell(split, right, 4, 0, 10), "Моя позиция");
+    dashboard_label(m, dashboard_cell(split, right, 4, 1, 10), "Широта");
+    dashboard_label(m, dashboard_cell(split, right, 4, 2, 10), "Долгота");
     bool gnss = dashboard_gnss(w);
-    dashboard_label(m, dashboard_cell(split, m->width - split, 4, 3, 10), gnss ? "Датчик GNSS" : "Вручную");
-    for (u32 i = 0; i < 4; ++i)
-        dashboard_label(m, dashboard_cell(split, m->width - split, 4, i, 76), labels[i]);
+    dashboard_label(m, dashboard_cell(split, right, 4, 3, 10), gnss ? "Датчик GNSS" : "Вручную");
     for (usize i = 0; i < w->widgetCount; ++i) {
         IoWidget *widget = &w->widgets[i];
         GuiRect r = widget->rect;
         if (r.width < 18) continue;
         bool locked = gnss && widget->id >= 31 && widget->id <= 33;
         bool invalid = (widget->id == 31 && dashboard_error(&w->text, "Широта от ")) ||
-                       (widget->id == 32 && dashboard_error(&w->text, "Долгота от ")) ||
-                       (widget->id == 20 && dashboard_error(&w->text, "Широта цели от ")) ||
-                       (widget->id == 21 && dashboard_error(&w->text, "Долгота цели от "));
+                       (widget->id == 32 && dashboard_error(&w->text, "Долгота от "));
         u32 border = !locked && w->focus == (i32)i ? 0x215ee8 : 0xb9cbdc;
         io_ui_box(m, r, invalid ? 0xe02836 : border);
         r.x += 2; r.y += 2; r.width -= 4; r.height -= 4;

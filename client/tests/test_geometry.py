@@ -17,15 +17,13 @@ def main():
         root=Path(__file__).resolve().parents[1]
         source=(root/'client.al').read_text()
         # Only the OS window and I/O handlers are omitted. The same form parser,
-        # state transitions, preview rules and MAP1 encoder run on the real VM.
+        # state transitions, zoom steps and MAP1 encoder run on the real VM.
         classes=source[:source.index('fun input(')].replace('    val window: WindowRef;', '')
         classes=classes.replace('window: WindowRef, ', '').replace('this.window = window;', '')
-        preview=source[source.index('fun hasPointPreview('):source.index('fun cancelPointPreview(')]
         position=(root/'position.al').read_text()
-        position=position[:position.index('fun pollPosition(')] + position[position.index('fun positionStatus('):]
+        position=position[:position.index('fun pollPosition(')] + position[position.index('fun acceptHeading('):]
         position=position[:position.index('fun plotMap(')] + 'fun plotMap(state: AppState) {}'
-        photo=(root/'photo-screen.al').read_text().split('fun clearPhotoResult(')[0]
-        code=chr(10).join([(root/'session.al').read_text(),photo,classes,preview,position,
+        code=chr(10).join([(root/'session.al').read_text(),classes,position,
                          (root/'tests/geometry_cases.al').read_text()])
         build=root/'build';build.mkdir(exist_ok=True)
         path=build/'geometry.al';module=build/'geometry.albc';path.write_text(code)

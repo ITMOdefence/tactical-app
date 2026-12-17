@@ -115,10 +115,26 @@ fun pollPosition(state: AppState) {
     state.currentTicket = (ticket + 1) % 2147483647;
 }
 
+fun acceptHeading(state: AppState, ok: Bool, headingCdeg: Int): Bool {
+    var direction = "";
+    if (ok && headingCdeg >= 0 && headingCdeg < 36000) { direction = formatInt(headingCdeg); }
+    if (state.heading == direction) { return false; }
+    state.heading = direction;
+    return true;
+}
+
+fun cycleMapScale(state: AppState) {
+    var scale = 1;
+    if (state.metresPerDivision == 1) { scale = 2; }
+    if (state.metresPerDivision == 2) { scale = 5; }
+    state.metresPerDivision = scale;
+    plotMap(state);
+}
+
 fun positionStatus(state: AppState): String {
     var text = "Вручную";
     if (state.positionMode == "GNSS") { text = "Датчик GNSS"; }
-    text = text + " | " + formatInt(state.metresPerDivision) + " м/клетка";
+    text = text + " / " + formatInt(state.metresPerDivision) + " м/клетка";
     val position = selectedPosition(state);
     if (position.present) {
         text = append(text, degrees(position.latitudeE6) + ", " + degrees(position.longitudeE6));
@@ -141,10 +157,6 @@ fun mapFrame(state: AppState): String {
         points = points + "\nTARGET\t" + field(point, 3) + "\t" + field(point, 4);
         amount = amount + 1;
         point = row(state.session.points, state.view.plotPage * 256 + amount);
-    }
-    if (hasPointPreview(state)) {
-        points = points + "\nPREVIEW\t" + formatInt(state.view.previewLatitudeE6) + "\t" + formatInt(state.view.previewLongitudeE6);
-        amount = amount + 1;
     }
     return "MAP1\t" + state.positionState + "\t" + formatInt(position.latitudeE6) + "\t" +
         formatInt(position.longitudeE6) + "\t" + state.heading + "\t" + scale + "\t" + formatInt(amount) + points;

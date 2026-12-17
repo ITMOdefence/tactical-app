@@ -150,7 +150,7 @@ fun saveJournal(state: Session, group: String, command: String, body: String): B
     if (state.locked) { return false; }
     if (writeText("client.state", journalText(state, group, command, body)).ok) { return true; }
     state.locked = true;
-    state.storageWarning = "Journal write failed. Restart to recover.";
+    state.storageWarning = "Не удалось записать журнал. Перезапустите приложение.";
     return false;
 }
 
@@ -166,13 +166,13 @@ fun saveSnapshot(state: Session) {
     val checksum = sha256(data);
     if (!checksum.ok || !writeText("client.snapshot", "TCS2\n" + identityKey(state) + "\n" +
         checksum.value + "\n\n" + data).ok) {
-        state.storageWarning = "Map cache write failed.";
+        state.storageWarning = "Не удалось сохранить копию карты.";
     } else {
         state.cachedSnapshot = true;
         state.storageWarning = "";
         if (state.legacySnapshot) {
             if (writeText("client.map", "").ok) { state.legacySnapshot = false; }
-            else { state.storageWarning = "Could not clear previous map cache."; }
+            else { state.storageWarning = "Не удалось удалить прежнюю копию карты."; }
         }
     }
 }
@@ -241,7 +241,7 @@ fun loadSession(state: Session) {
         else { state.locked = true; }
     }
     if (state.locked) {
-        state.storageWarning = "Journal unreadable or belongs to another server or identity.";
+        state.storageWarning = "Журнал не читается или относится к другому серверу либо клиенту.";
         return;
     }
     if (state.group == "") { return; }
@@ -313,7 +313,7 @@ fun clearSnapshotFile(state: Session) {
     // The pinned ABI provides an atomic rewrite, with no unlink operation.
     val cleared = writeText("client.snapshot", "");
     val legacy = writeText("client.map", "");
-    if (!cleared.ok || !legacy.ok) { state.storageWarning = "Could not clear map cache."; }
+    if (!cleared.ok || !legacy.ok) { state.storageWarning = "Не удалось удалить копию карты."; }
     if (legacy.ok) { state.legacySnapshot = false; }
 }
 
@@ -321,7 +321,7 @@ fun loseAccess(state: Session) {
     clearGroup(state);
     clearSnapshotFile(state);
     saveJournal(state, "", state.pendingCommand, state.pendingBody);
-    state.notice = "Group access ended.";
+    state.notice = "Доступ к группе закрыт. Создайте группу или вступите по приглашению.";
 }
 
 fun closeTransport(state: Session) {
@@ -360,17 +360,17 @@ fun scheduleReconnect(state: Session, message: String) {
 }
 
 fun protocolError(state: Session) {
-    scheduleReconnect(state, "Invalid GM2 response.");
+    scheduleReconnect(state, "Сервер прислал некорректный ответ.");
 }
 
 fun sendRequest(state: Session, command: String, body: String): Bool {
     if (state.locked || state.active != "" || state.connection == 0) { return false; }
     if (state.request >= 4000) {
-        scheduleReconnect(state, "Reconnecting before the GM2 request limit.");
+        scheduleReconnect(state, "Переподключение к серверу.");
         return false;
     }
     val c = connectionByKey(state.connection);
-    if (!c.ok) { scheduleReconnect(state, "Connection lost."); return false; }
+    if (!c.ok) { scheduleReconnect(state, "Соединение потеряно."); return false; }
     state.request = state.request + 1;
     clearRequest(state);
     state.activeId = formatInt(state.request);
@@ -378,7 +378,7 @@ fun sendRequest(state: Session, command: String, body: String): Bool {
     if (readStream(command)) { state.activeGroup = body; }
     state.responseMs = 15000;
     val result = sendText(c.value, "GM2\tREQ\t" + state.activeId + "\t" + command + "\n" + body);
-    if (!result.ok) { scheduleReconnect(state, "Send failed. Connection lost."); return false; }
+    if (!result.ok) { scheduleReconnect(state, "Не удалось отправить запрос. Соединение потеряно."); return false; }
     return true;
 }
 
@@ -394,15 +394,15 @@ fun connectSession(state: Session) {
     val port = number(setting(state, "port"));
     if (port < 1 || port > 65535) {
         state.status = "OFFLINE";
-        state.notice = "Invalid port in client.conf.";
+        state.notice = "Укажите допустимый порт в client.conf.";
         return;
     }
     val opened = connect(setting(state, "address"), port);
-    if (!opened.ok) { scheduleReconnect(state, "Connection failed: " + opened.errorMessage); return; }
+    if (!opened.ok) { scheduleReconnect(state, "Не удалось подключиться к серверу."); return; }
     val key = connectionKey(opened.value);
     if (!key.ok) {
         closeConnection(opened.value);
-        scheduleReconnect(state, "Connection resource error.");
+        scheduleReconnect(state, "Не удалось открыть соединение.");
         return;
     }
     state.connection = key.value;
@@ -421,7 +421,7 @@ fun tickSession(state: Session, nowMs: Int) {
     var elapsed = nowMs - previous;
     if (elapsed < 0) { elapsed = 2147483647 - previous + nowMs + 1; }
     if (state.active != "") {
-        if (elapsed >= state.responseMs) { scheduleReconnect(state, "GM2 response timed out."); }
+        if (elapsed >= state.responseMs) { scheduleReconnect(state, "Время ожидания ответа сервера истекло."); }
         else { state.responseMs = state.responseMs - elapsed; }
     } else {
         if (state.status == "WAIT_RECONNECT") {
@@ -466,7 +466,7 @@ fun pump(state: Session) {
 }
 
 fun retryOperation(state: Session) {
-    if (state.pendingCommand == "") { state.notice = "No pending operation."; return; }
+    if (state.pendingCommand == "") { state.notice = "Нет операции для повтора."; return; }
     if (state.active == state.pendingCommand) { return; }
     state.retryPending = true;
     if (state.status == "WAIT_RECONNECT") { connectSession(state); }
@@ -475,7 +475,7 @@ fun retryOperation(state: Session) {
 
 fun discardOperation(state: Session) {
     if (!state.canDiscard || state.active != "" || state.pendingCommand == "") {
-        state.notice = "Discard requires NOT_SAVED for the last attempt.";
+        state.notice = "Сброс доступен после отказа сервера.";
         return;
     }
     if (!saveJournal(state, state.group, "", "")) { return; }
@@ -483,7 +483,7 @@ fun discardOperation(state: Session) {
     state.pendingBody = "";
     state.canDiscard = false;
     state.retryPending = false;
-    state.notice = "Rejected operation discarded.";
+    state.notice = "Отклонённая операция сброшена.";
     pump(state);
 }
 
@@ -515,11 +515,11 @@ fun refreshMembers(state: Session) {
 
 fun mutate(state: Session, command: String, prefix: String, suffix: String): Bool {
     if (state.status != "ONLINE" || state.active != "" || state.pendingCommand != "" || state.locked) {
-        state.notice = "Connect and wait for the pending request or operation.";
+        state.notice = "Подключитесь и дождитесь завершения текущей операции.";
         return false;
     }
     if (state.counter >= 2147483647) {
-        state.notice = "Operation counter exhausted. Provision a new identity.";
+        state.notice = "Лимит операций исчерпан. Настройте новую учётную запись клиента.";
         return false;
     }
     val next = state.counter + 1;
@@ -560,7 +560,7 @@ fun receiveStream(state: Session, body: String) {
             else { state.needSync = state.subscribed; }
             pump(state);
         } else {
-            scheduleReconnect(state, "GM2 stream aborted: " + field(header, 3));
+            scheduleReconnect(state, "Сервер прервал передачу данных.");
         }
         return;
     }
@@ -602,7 +602,7 @@ fun receiveStream(state: Session, body: String) {
             }
             // Reserve room for metadata in the persistent snapshot's 1 MiB string.
             if (utf8Size(state.staged).value + utf8Size(page).value > 1047550) {
-                scheduleReconnect(state, "GM2 stream exceeds client capacity.");
+                scheduleReconnect(state, "Объём данных превышает допустимый для клиента.");
                 return;
             }
             state.staged = append(state.staged, page);
@@ -645,6 +645,20 @@ fun accessError(code: String): Bool {
     return code == "membership_inactive" || code == "group_not_found";
 }
 
+fun serverErrorMessage(code: String): String {
+    if (code == "unauthenticated") { return "Сервер отклонил данные для входа."; }
+    if (code == "invalid_invite") { return "Приглашение недействительно или отозвано."; }
+    if (code == "membership_inactive" || code == "forbidden") { return "Доступ к действию закрыт."; }
+    if (code == "group_not_found") { return "Группа не найдена."; }
+    if (code == "group_closed") { return "Группа закрыта."; }
+    if (code == "server_busy") { return "Сервер занят. Повторите попытку позже."; }
+    if (code == "storage_error") { return "Хранилище сервера недоступно."; }
+    if (code == "legacy_detection_not_saved") { return "Старая точка не сохранена."; }
+    if (code == "invalid_time") { return "Проверьте часы устройства."; }
+    if (code == "version_conflict") { return "Группа изменилась. Дождитесь обновления карты."; }
+    return "Сервер отклонил запрос.";
+}
+
 fun receiveError(state: Session, command: String, body: String) {
     val code = field(body, 0);
     val outcome = field(body, 1);
@@ -657,7 +671,7 @@ fun receiveError(state: Session, command: String, body: String) {
         return;
     }
     clearRequest(state);
-    state.notice = code + " / " + outcome;
+    state.notice = serverErrorMessage(code);
     if (mutation) {
         state.lastCommand = command;
         state.lastOutcome = outcome;
@@ -676,7 +690,7 @@ fun receiveError(state: Session, command: String, body: String) {
                 markStale(state);
             }
         }
-        if (outcome == "UNKNOWN") { scheduleReconnect(state, "Operation outcome unknown. Retrying after reconnect."); }
+        if (outcome == "UNKNOWN") { scheduleReconnect(state, "Подтверждение операции потеряно. Клиент повторит её после подключения."); }
         else { pump(state); }
         return;
     }
@@ -721,7 +735,7 @@ fun receiveAck(state: Session, command: String, body: String) {
     state.lastCommand = command;
     state.lastOutcome = "ACK";
     state.lastResult = body;
-    state.notice = "Saved: " + command;
+    state.notice = "Сохранено " + command;
     var selected = state.group;
     if (command == "CREATE_GROUP" || command == "JOIN_GROUP") {
         selected = group;
@@ -884,7 +898,7 @@ fun receiveSession(state: Session, text: String) {
         state.displayName = field(body, 1);
         state.serverTime = field(body, 3);
         state.status = "ONLINE";
-        state.notice = "Connected.";
+        state.notice = "Подключение установлено.";
         pump(state);
         return;
     }
@@ -894,57 +908,40 @@ fun receiveSession(state: Session, text: String) {
 
 fun createGroup(state: Session, text: String) {
     if (text == "" || !validateField(text, 128).ok) {
-        state.notice = "Enter a valid group name (up to 128 bytes)."; return;
+        state.notice = "Введите название группы (до 128 байт)."; return;
     }
     val map = setting(state, "map");
-    if (count(map, "\t") != 13) { state.notice = "Check the map settings in client.conf."; return; }
+    if (count(map, "\t") != 13) { state.notice = "Проверьте настройки карты в client.conf."; return; }
     val time = unixTimeMs();
-    if (!time.ok) { state.notice = "Device time unavailable."; return; }
+    if (!time.ok) { state.notice = "Время устройства недоступно."; return; }
     mutate(state, "CREATE_GROUP", "", "\t" + time.value + "\t" + text + "\t" + map);
 }
 
 fun timedMutation(state: Session, command: String, suffix: String) {
     if (!state.subscribed || state.stale || state.closed) {
-        state.notice = "Open a writable group first.";
+        state.notice = "Откройте группу с правом изменений.";
         return;
     }
     val time = unixTimeMs();
-    if (!time.ok) { state.notice = "Device time unavailable."; return; }
+    if (!time.ok) { state.notice = "Время устройства недоступно."; return; }
     mutate(state, command, state.group + "\t", "\t" + time.value + suffix);
 }
-fun saveDetection(state: Session, latitudeE6: Int, longitudeE6: Int, azimuthCdeg: Int, distanceMm: Int, capturedAtMs: String) {
-    if (!state.subscribed || state.stale || state.closed) {
-        state.notice = "Open a writable group first.";
-        return;
-    }
-    if (!compareUnsigned(capturedAtMs, "0").ok) {
-        state.notice = "Invalid capture time.";
-        return;
-    }
-    if (latitudeE6 < -90000000 || latitudeE6 > 90000000 || longitudeE6 < -180000000 || longitudeE6 > 180000000 ||
-        azimuthCdeg < 0 || azimuthCdeg > 35999 || distanceMm < 0 || distanceMm > 1000000) {
-        state.notice = "Measurement out of range."; return;
-    }
-    mutate(state, "ADD_DETECTION", state.group + "\t", "\t" + field(state.map, 2) + "\t" + capturedAtMs + "\t\t" +
-        formatInt(latitudeE6) + "\t" + formatInt(longitudeE6) + "\t" + formatInt(azimuthCdeg) + "\t" + formatInt(distanceMm) + "\t\t");
-}
-
 fun joinGroup(state: Session, invitation: String) {
     if (count(invitation, ":") != 5 || getField(invitation, ":", 0).value != "gonmap1") {
-        state.notice = "Enter the complete gonmap1: invitation."; return;
+        state.notice = "Введите полный код приглашения."; return;
     }
     if (getField(invitation, ":", 1).value != setting(state, "address") ||
         getField(invitation, ":", 2).value != setting(state, "port")) {
-        state.notice = "This invitation belongs to a different server."; return;
+        state.notice = "Приглашение относится к другому серверу."; return;
     }
     val group = getField(invitation, ":", 3).value;
     val code = getField(invitation, ":", 4).value;
     if (!positive(group) || !validateHex(code, 32).ok || utf8Size(code).value != 64) {
-        state.notice = "Invalid invitation.";
+        state.notice = "Некорректный код приглашения.";
         return;
     }
     val time = unixTimeMs();
-    if (!time.ok) { state.notice = "Device time unavailable."; return; }
+    if (!time.ok) { state.notice = "Время устройства недоступно."; return; }
     mutate(state, "JOIN_GROUP", group + "\t", "\t" + time.value + "\t" + code);
 }
 
