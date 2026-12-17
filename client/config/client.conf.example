@@ -3,4 +3,6 @@ port	5000
 stable_id	client-a
 credential	REPLACE_WITH_PROVISIONED_SECRET
 display_name	Alice
+cvless_url	http://10.0.2.2:8080/v1/detect
+camera_yaw_cdeg	0
 map	1	1	1	0	0	0	0	-1000000	-1000000	1000000	1000000	1000000	0

@@ -58,6 +58,36 @@ fun checks(): Bool {
 }
 
 fun main() {
-    if (checks()) { println("GEOMETRY PASS"); }
+    if (checks() && sightingChecks()) { println("GEOMETRY PASS"); }
     else { println("FAIL geometry"); }
+}
+
+fun nearE6(actual: Int, expected: Int): Bool {
+    return actual >= expected - 2 && actual <= expected + 2;
+}
+
+fun sightingChecks(): Bool {
+    val state = AppState(Session(""));
+    val sample = "{\n\"frame_id\":\"sample\",\"persons\":[{\"position\":null}," +
+        "{\"position\":{\"range_m\":300,\"azimuth_deg\":-30.5}}," +
+        "{\"position\":{\"azimuth_deg\":-1.234567890123,\"range_m\":6.234567890123}}]}";
+    val offset = centeredSighting(sample);
+    if (offset.distanceMm != 6235 || offset.azimuthCdeg != -123 ||
+        centeredSighting("{\"persons\":[]}").distanceMm != -1 ||
+        centeredSighting("{\"persons\":[{\"position\":null}]}").distanceMm != -1 ||
+        centeredSighting("{\"persons\":[{\"position\":{\"range_m\":-0.0001,\"azimuth_deg\":0}}]}").distanceMm != -1 ||
+        !cvlessFixed("2.5e-3", 3).ok || cvlessFixed("2.5e-3", 3).value != 3 ||
+        cvlessFixed("7junk", 3).ok) { return false; }
+
+    val north = sightingPosition(0, 0, 0, 1000000);
+    if (!north.present || !nearE6(north.latitudeE6, 8993) || !nearE6(north.longitudeE6, 0)) { return false; }
+    val west = sightingPosition(0, -179999000, 27000, 1000000);
+    if (!west.present || !nearE6(west.latitudeE6, 0) || !nearE6(west.longitudeE6, 179992007)) { return false; }
+    val pole = sightingPosition(89999000, 30000000, 0, 1000000);
+    if (!pole.present || !nearE6(pole.latitudeE6, 89992007) || !nearE6(pole.longitudeE6, -150000000)) { return false; }
+    val invalid = sightingPosition(0, 0, 36000, 100);
+    if (invalid.present || sightingPosition(0, 0, 0, -1).present) { return false; }
+    state.sighting = sightingPosition(1000000, 2000000, 9000, 0);
+    applyManualPosition(state, "0", "0");
+    return mapFrame(state) == "MAP1\tCURRENT\t0\t0\t\t1\t1\nPREVIEW\t1000000\t2000000";
 }

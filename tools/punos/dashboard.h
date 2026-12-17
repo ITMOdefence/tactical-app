@@ -25,7 +25,7 @@ static bool dashboard_layout(IoWindow *w, usize count)
     u32 width = w->configure.width;
     u32 split = width * 36 / 100;
     u32 right = width - split;
-    if (count > 15 || split < 32 || right < 32) return false;
+    if (count > 16 || split < 32 || right < 32) return false;
     u32 panel = split - 12;
     for (usize n = 0; n < w->widgetCount; ++n) {
         IoWidget *widget = &w->widgets[n];
@@ -44,6 +44,7 @@ static bool dashboard_layout(IoWindow *w, usize count)
             break;
         case 14: widget->rect = dashboard_cell(split, right, 3, 0, 78); break;
         case 13: widget->rect = dashboard_cell(split, right, 3, 1, 78); break;
+        case 34: widget->rect = dashboard_cell(split, right, 3, 2, 78); break;
         }
     }
     return true;

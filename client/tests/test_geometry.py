@@ -24,6 +24,7 @@ def main():
         position=position[:position.index('fun pollPosition(')] + position[position.index('fun acceptHeading('):]
         position=position[:position.index('fun plotMap(')] + 'fun plotMap(state: AppState) {}'
         code=chr(10).join([(root/'session.al').read_text(),classes,position,
+                         (root/'geodesy.al').read_text(), (root/'cvless.al').read_text(),
                          (root/'tests/geometry_cases.al').read_text()])
         build=root/'build';build.mkdir(exist_ok=True)
         path=build/'geometry.al';module=build/'geometry.albc';path.write_text(code)

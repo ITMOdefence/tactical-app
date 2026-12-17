@@ -29,12 +29,17 @@ class AppState {
     var timerPending: Bool = false;
     var metresPerDivision: Int = 1;
     var heading: String = "";
+    var sighting: GeoPosition;
+    var sightingStatus: String = "";
+    var sightingPending: Bool = false;
+    var sightingGroupGeneration: Int = 0;
     var currentTicket: Int = 0;
     var nextTicket: Int = 0;
 
     constructor(window: WindowRef, session: Session) {
         this.manualPosition = GeoPosition();
         this.lastGnssPosition = GeoPosition();
+        this.sighting = GeoPosition();
         this.window = window;
         this.session = session;
         this.view = ClientView();
@@ -257,6 +262,9 @@ fun refreshView(state: AppState) {
     val session = state.session;
     if (state.view.plottedGroup != session.group) {
         state.view.plottedGroup = session.group;
+        state.sightingGroupGeneration = (state.sightingGroupGeneration + 1) % 2147483647;
+        state.sighting = GeoPosition();
+        state.sightingStatus = "";
         state.view.plotPage = 0;
         state.view.showingMembers = false;
         state.view.showingMap = true;
@@ -360,6 +368,7 @@ fun main() {
     addButton(state.window, 33, "Применить");
     addButton(state.window, 14, "Масштаб");
     addButton(state.window, 13, "Страница карты");
+    addButton(state.window, 34, "Найти по снимку");
     if (session.group == "") { session.notice = "Подключитесь и создайте группу или вступите по приглашению."; }
     else { session.notice = "Подключитесь, чтобы открыть последнюю группу."; }
     plotMap(state);
@@ -379,10 +388,116 @@ fun onButtonClick(state: AppState, buttonId: Int) {
     val ticket = state.nextTicket;
     state.nextTicket = (ticket + 1) % 2147483647;
     waitTurn(state, ticket);
+    if (buttonId == 34) {
+        val request = beginSighting(state);
+        state.currentTicket = (ticket + 1) % 2147483647;
+        if (request.url != "") { finishSighting(state, request, locateSighting(request)); }
+        return;
+    }
     handleButton(state, buttonId);
     refreshView(state);
     state.currentTicket = (ticket + 1) % 2147483647;
     if (buttonId == 30) { pollPosition(state); }
+}
+
+class SightingRequest {
+    var url: String = "";
+    var mode: String = "";
+    var latitude: Int = 0;
+    var longitude: Int = 0;
+    var cameraYaw: Int = 0;
+    var positionGeneration: Int = 0;
+    var groupGeneration: Int = 0;
+    constructor() {}
+}
+
+class SightingResult {
+    val position: GeoPosition;
+    val message: String;
+    constructor(position: GeoPosition, message: String) {
+        this.position = position; this.message = message;
+    }
+}
+
+fun beginSighting(state: AppState): SightingRequest {
+    val request = SightingRequest();
+    if (state.sightingPending) { return request; }
+    val url = setting(state.session, "cvless_url");
+    val manualYaw = setting(state.session, "camera_yaw_cdeg");
+    val position = selectedPosition(state);
+    var yaw = 0;
+    state.sighting = GeoPosition();
+    if (manualYaw != "") {
+        val parsed = parseInt(manualYaw);
+        if (!parsed.ok || parsed.value < -18000 || parsed.value > 18000) {
+            state.sightingStatus = "Поправка камеры от -18000 до 18000";
+            plotMap(state); displayPage(state); return request;
+        }
+        yaw = parsed.value;
+    }
+    if (url == "") { state.sightingStatus = "Укажите cvless_url в client.conf"; }
+    else {
+        if (!position.present || state.positionState != "CURRENT") {
+            state.sightingStatus = "Нужна актуальная позиция";
+        } else {
+            request.url = url;
+            request.mode = state.positionMode;
+            request.latitude = position.latitudeE6;
+            request.longitude = position.longitudeE6;
+            request.cameraYaw = yaw;
+            request.positionGeneration = state.generation;
+            request.groupGeneration = state.sightingGroupGeneration;
+            state.sightingPending = true;
+            state.sightingStatus = "Обработка снимка…";
+        }
+    }
+    plotMap(state);
+    displayPage(state);
+    return request;
+}
+
+// Camera capture and inference can yield. The pose belongs to this request.
+fun locateSighting(request: SightingRequest): SightingResult {
+    val empty = GeoPosition();
+    var latitude = request.latitude;
+    var longitude = request.longitude;
+    if (request.mode == "GNSS") {
+        val fix = getDeviceLocation();
+        if (!fix.ok) { return SightingResult(empty, "Не удалось получить позицию GNSS"); }
+        latitude = fix.value.latitudeE6;
+        longitude = fix.value.longitudeE6;
+    }
+    val heading = getDeviceHeading();
+    if (!heading.ok || heading.value < 0 || heading.value >= 36000) {
+        return SightingResult(empty, "Направление датчика недоступно");
+    }
+    val photo = capturePhoto();
+    if (!photo.ok) { return SightingResult(empty, "Не удалось сделать снимок"); }
+    val response = uploadPhoto(request.url, photo.value);
+    releasePhoto(photo.value);
+    if (!response.ok) { return SightingResult(empty, "Не удалось получить ответ CVless"); }
+    val offset = centeredSighting(response.value);
+    if (offset.distanceMm < 0) { return SightingResult(empty, "CVless не вернул положение человека"); }
+    val azimuth = (heading.value + request.cameraYaw + offset.azimuthCdeg + 36000) % 36000;
+    val position = sightingPosition(latitude, longitude, azimuth, offset.distanceMm);
+    if (!position.present) { return SightingResult(empty, "Не удалось рассчитать координаты"); }
+    return SightingResult(position, "По снимку: " + degrees(position.latitudeE6) + ", " + degrees(position.longitudeE6));
+}
+
+fun finishSighting(state: AppState, request: SightingRequest, result: SightingResult) {
+    val ticket = state.nextTicket;
+    state.nextTicket = (ticket + 1) % 2147483647;
+    waitTurn(state, ticket);
+    state.sightingPending = false;
+    if (state.sightingGroupGeneration == request.groupGeneration) {
+        if (state.generation == request.positionGeneration) {
+            state.sighting = result.position;
+            state.sightingStatus = result.message;
+        } else { state.sightingStatus = "Источник позиции изменился. Сделайте новый снимок."; }
+        plotMap(state);
+        displayPage(state);
+    }
+    state.currentTicket = (ticket + 1) % 2147483647;
 }
 
 fun onMessageReceived(state: AppState, connection: ConnectionRef, text: String) {

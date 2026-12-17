@@ -144,7 +144,7 @@ fun positionStatus(state: AppState): String {
     }
     if (state.positionState == "STALE") { text = append(text, "Координаты устарели"); }
     if (state.heading == "") { text = append(text, "Направление недоступно"); }
-    return append(text, state.positionError) + "\n";
+    return append(append(text, state.positionError), state.sightingStatus) + "\n";
 }
 
 fun mapFrame(state: AppState): String {
@@ -157,6 +157,11 @@ fun mapFrame(state: AppState): String {
         points = points + "\nTARGET\t" + field(point, 3) + "\t" + field(point, 4);
         amount = amount + 1;
         point = row(state.session.points, state.view.plotPage * 256 + amount);
+    }
+    if (state.sighting.present) {
+        points = points + "\nPREVIEW\t" + formatInt(state.sighting.latitudeE6) + "\t" +
+            formatInt(state.sighting.longitudeE6);
+        amount = amount + 1;
     }
     return "MAP1\t" + state.positionState + "\t" + formatInt(position.latitudeE6) + "\t" +
         formatInt(position.longitudeE6) + "\t" + state.heading + "\t" + scale + "\t" + formatInt(amount) + points;
