@@ -166,6 +166,13 @@ class Lab:
         for phase in (2, 3):
             self.emit(19, struct.pack('<IBIIii', 1, phase, 1 if phase == 2 else 0, 0, x * 256, y * 256))
 
+    russian_letters = 'йцукенгшщзхъфывапролджэёячсмитьбю'
+    russian_keys = "qwertyuiop[]asdfghjkl;'`zxcvbnm,."
+
+    def key_event(self, code, mods):
+        for phase in (1, 2):
+            self.emit(20, struct.pack('<IBI', code, phase, mods))
+
     def key(self, key):
         normal = "1234567890-=qwertyuiop[]asdfghjkl;'`\\zxcvbnm,./"
         shifted = '!@#$%^&*()_+QWERTYUIOP{}ASDFGHJKL:"~|ZXCVBNM<>?'
@@ -176,20 +183,24 @@ class Lab:
             code = 14
         elif key == ' ':
             code = 57
-        elif key in normal:
+        elif len(key) == 1 and key.lower() in self.russian_letters:
+            latin_key = self.russian_keys[self.russian_letters.index(key.lower())]
+            self.key_event(57, 2)  # GUI_MODIFIER_CONTROL switches the GVM layout.
+            self.key_event(codes[normal.index(latin_key)], int(key.isupper()))
+            self.key_event(57, 2)
+            return
+        elif len(key) == 1 and key in normal:
             code = codes[normal.index(key)]
-        elif key in shifted:
+        elif len(key) == 1 and key in shifted:
             code = codes[shifted.index(key)]
             mods = 1  # GUI_MODIFIER_SHIFT
         else:
-            raise ValueError('ASCII input only')
-        for phase in (1, 2):
-            self.emit(20, struct.pack('<IBI', code, phase, mods))
+            raise ValueError('Символ не поддерживается')
+        self.key_event(code, mods)
 
     def enter_text(self, text):
-        if len(text) > 400 or any(ord(c) < 32 or ord(c) > 126 for c in text):
-            raise ValueError('Use at most 400 printable ASCII characters')
-        self.click(100, 238)
+        if len(text) > 400 or any(not 32 <= ord(c) <= 126 and c.lower() not in self.russian_letters for c in text):
+            raise ValueError('Введите до 400 символов на русской или латинской раскладке')
         for _ in range(512):
             self.key('Backspace')
         for char in text:

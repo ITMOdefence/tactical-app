@@ -57,12 +57,28 @@ class WireTests(unittest.TestCase):
         self.assertEqual(messages, [(20, (39, 1, 1)), (20, (39, 2, 1)),
                                     (20, (14, 1, 0)), (20, (14, 2, 0))])
 
-    def test_input_rejects_non_ascii_and_click_outside_window(self):
+    def test_input_rejects_unsupported_characters_and_click_outside_window(self):
         lab = Lab()
         with self.assertRaises(ValueError):
-            lab.enter_text('группа')
+            lab.enter_text('é')
         with self.assertRaises(ValueError):
             lab.click(720, 1)
+
+    def test_russian_input_switches_layout_and_restores_it(self):
+        lab = Lab()
+        messages = []
+        lab.emit = lambda kind, tail: messages.append((kind, struct.unpack('<IBI', tail)))
+        lab.key('Ё')
+        self.assertEqual(messages, [(20, (57, 1, 2)), (20, (57, 2, 2)),
+                                    (20, (41, 1, 1)), (20, (41, 2, 1)),
+                                    (20, (57, 1, 2)), (20, (57, 2, 2))])
+
+    def test_paste_keeps_current_focus(self):
+        lab = Lab()
+        keys = []
+        lab.key = keys.append
+        lab.enter_text('59.938630')
+        self.assertEqual(''.join(keys[-9:]), '59.938630')
 
 
 if __name__ == '__main__':

@@ -1,24 +1,79 @@
-<!doctype html><meta charset="utf-8"><title>Tactical GVM lab</title>
-<style>body{font:16px system-ui;background:#edf1f7;color:#152336;margin:24px}main{display:flex;gap:24px;align-items:flex-start}canvas{width:540px;max-width:70vw;background:white;border:1px solid #bcc8d8}aside{max-width:440px}input{width:95%;padding:10px}button{padding:10px;margin:6px 6px 6px 0}pre{white-space:pre-wrap;max-height:300px;overflow:auto}small{color:#536175}</style>
-<h1>Tactical — GVM в UTM</h1><p id="status">Ожидание окна…</p>
-<main><canvas width="720" height="800" tabindex="0"></canvas><aside>
-<p>Слева — изображение настоящего клиента Gon-On из framebuffer PUNos. Нажимай кнопки мышью. Для ввода можно использовать поле ниже.</p>
-<input id="command" placeholder="create Test"><button onclick="submitText()">Ввести в поле клиента</button>
-<button onclick="clickAt(100,314)">Run command</button><button onclick="clickAt(100,275)">Connect</button>
-<button onclick="fill('members')">Участники</button><button onclick="fill('invite')">Приглашение</button>
-<button onclick="fill('next')">Следующая страница</button><button onclick="detect()">Тестовая точка</button>
-<p><small>Это тестовый адаптер дисплея и ввода. Камера, GPS и CVless здесь не эмулируются. Сервер работает в той же VM. Не открывай доступ к этой среде из интернета.</small></p>
-<button onclick="restart()">Перезапустить клиент</button><pre id="logs"></pre>
+<!doctype html>
+<html lang="ru"><meta charset="utf-8"><title>Общая карта в UTM</title>
+<style>body{font:16px system-ui;background:#edf1f7;color:#152336;margin:24px}main{display:flex;gap:24px;align-items:flex-start}canvas{width:540px;max-width:70vw;background:white;border:1px solid #bcc8d8}aside{max-width:300px}input{width:95%;padding:10px}button{padding:10px;margin:6px 6px 6px 0}</style>
+<h1>Общая карта в UTM</h1><p id="status">Ожидание окна…</p>
+<main><canvas width="720" height="800" tabindex="0" aria-label="Окно приложения"></canvas><aside>
+<p>Выберите поле мышью в окне приложения, затем введите текст здесь.</p>
+<input id="text" aria-label="Текст для выбранного поля" placeholder="Например, код приглашения">
+<button id="paste">Вставить текст</button>
+<button id="restart">Перезапустить клиент</button>
 </aside></main>
 <script>
-const canvas=document.querySelector('canvas'), ctx=canvas.getContext('2d');
-async function post(data){const r=await fetch('/input',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});if(!r.ok)throw Error(await r.text())}
-function clickAt(x,y){return post({kind:'click',x,y})}
-async function submitText(){await post({kind:'text',text:document.querySelector('#command').value})}
-async function fill(text){document.querySelector('#command').value=text;await submitText();await clickAt(100,314)}
-function detect(){return fill('detect 59.938880 30.313830 9000 1200 '+Date.now())}
-async function restart(){await fetch('/restart',{method:'POST'});}
-canvas.addEventListener('click',e=>{const r=canvas.getBoundingClientRect();clickAt(Math.round((e.clientX-r.left)*720/r.width),Math.round((e.clientY-r.top)*800/r.height)).catch(alert)});
-canvas.addEventListener('keydown',e=>{if(e.key==='Backspace'||e.key.length===1){e.preventDefault();post({kind:'key',key:e.key}).catch(alert)}});
-async function refresh(){try{const r=await fetch('/frame.png?t='+Date.now());if(r.ok){const bitmap=await createImageBitmap(await r.blob());ctx.drawImage(bitmap,0,0);bitmap.close()}const status=await (await fetch('/status')).json();document.querySelector('#status').textContent=status.window?'Клиент запущен. Начни с Connect.':'Ожидание окна клиента…';document.querySelector('#logs').textContent=status.log}catch(e){document.querySelector('#status').textContent='Ожидание VM / сборки…'}setTimeout(refresh,700)}refresh();
+const canvas = document.querySelector('canvas');
+const context = canvas.getContext('2d');
+const status = document.querySelector('#status');
+let pendingInput = Promise.resolve();
+
+function reportError() {
+    alert('Не удалось выполнить действие. Проверьте подключение к стенду и выбранное поле.');
+}
+
+function sendInput(message) {
+    pendingInput = pendingInput.then(async () => {
+        const response = await fetch('/input', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify(message)
+        });
+        if (!response.ok) throw new Error();
+    }).catch(reportError);
+}
+
+document.querySelector('#paste').addEventListener('click', () => {
+    sendInput({kind: 'text', text: document.querySelector('#text').value});
+});
+
+document.querySelector('#restart').addEventListener('click', async () => {
+    try {
+        const response = await fetch('/restart', {method: 'POST'});
+        if (!response.ok) reportError();
+    } catch {
+        reportError();
+    }
+});
+
+canvas.addEventListener('click', event => {
+    const rect = canvas.getBoundingClientRect();
+    sendInput({
+        kind: 'click',
+        x: Math.floor((event.clientX - rect.left) * canvas.width / rect.width),
+        y: Math.floor((event.clientY - rect.top) * canvas.height / rect.height)
+    });
+});
+
+canvas.addEventListener('keydown', event => {
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+    if (event.key === 'Backspace' || event.key.length === 1) {
+        event.preventDefault();
+        sendInput({kind: 'key', key: event.key});
+    }
+});
+
+async function refresh() {
+    try {
+        const response = await fetch('/frame.png?t=' + Date.now());
+        if (response.ok) {
+            const frame = await createImageBitmap(await response.blob());
+            context.drawImage(frame, 0, 0);
+            frame.close();
+        }
+        const state = await (await fetch('/status')).json();
+        status.textContent = state.window ? 'Клиент запущен.' : 'Ожидание окна клиента…';
+    } catch {
+        status.textContent = 'Ожидание виртуальной машины…';
+    }
+    setTimeout(refresh, 700);
+}
+refresh();
 </script>
+</html>
